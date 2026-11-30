@@ -263,7 +263,7 @@ services:
       - web_session
 
   database:
-    image: postgres:17-bookworm@sha256:3645570cccdfa447589da9f57dd740faa29b30938e861289a5574b6ca6b03826
+    image: postgres:19-bookworm@sha256:f8b826440669ad283328d2ac8326682539eddd91867904ad5abf4ec19269d241
     restart: unless-stopped
     stop_grace_period: 60s
     logging: *default-logging
@@ -289,7 +289,7 @@ services:
   database-role-provisioner:
     profiles:
       - operations
-    image: postgres:17-bookworm@sha256:3645570cccdfa447589da9f57dd740faa29b30938e861289a5574b6ca6b03826
+    image: postgres:19-bookworm@sha256:f8b826440669ad283328d2ac8326682539eddd91867904ad5abf4ec19269d241
     restart: "no"
     read_only: true
     user: postgres
@@ -400,7 +400,7 @@ services:
   restore-database:
     profiles:
       - operations
-    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    image: postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
     restart: "no"
     stop_grace_period: 30s
     environment:

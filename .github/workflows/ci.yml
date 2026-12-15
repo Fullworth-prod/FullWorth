@@ -258,11 +258,19 @@ jobs:
 
       - name: Restore MAUI Android dependencies
         if: steps.maui_changes.outputs.required == 'true'
-        run: dotnet restore FullWorth.csproj -p:WarningsAsErrors=NU1901%3BNU1902%3BNU1903%3BNU1904
+        run: >-
+          dotnet restore FullWorth.csproj
+          -p:TargetFrameworks=net10.0-android -p:Configuration=Release
+          -p:RuntimeIdentifier= -p:RuntimeIdentifiers=android-arm64%3Bandroid-x64
+          -p:WarningsAsErrors=NU1901%3BNU1902%3BNU1903%3BNU1904
 
       - name: Build MAUI Android
         if: steps.maui_changes.outputs.required == 'true'
-        run: dotnet build FullWorth.csproj --framework net10.0-android --configuration Release --no-restore -p:FullWorthApiBaseUrl=https://api.billbeacon.net/
+        run: >-
+          dotnet build FullWorth.csproj --framework net10.0-android --configuration Release --no-restore
+          -p:TargetFrameworks=net10.0-android
+          -p:RuntimeIdentifier= -p:RuntimeIdentifiers=android-arm64%3Bandroid-x64
+          -p:FullWorthApiBaseUrl=https://api.billbeacon.net/
 
   container:
     name: Linux production container

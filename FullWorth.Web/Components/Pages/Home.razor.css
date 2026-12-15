@@ -129,10 +129,10 @@ html[data-design="workspace"] .paired-home .hero h1 { font-size: clamp(2.4rem, 4
     .paired-home .hero h1,
     html[data-design="workspace"] .paired-home .hero h1,
     html[data-design="story"] .paired-home .hero h1 {
-        max-width: 18ch;
+        max-width: min(100%, 18ch);
         font: 800 clamp(2.1rem, 9vw, 3rem)/1.04 "FullWorth Display", Inter, system-ui, sans-serif;
         letter-spacing: -.04em;
-        overflow-wrap: normal;
+        overflow-wrap: anywhere;
     }
 
     .paired-home .hero-description,

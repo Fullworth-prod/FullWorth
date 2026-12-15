@@ -28,6 +28,7 @@
   <data name="Interface language" xml:space="preserve"><value>Idioma de la interfaz</value></data>
   <data name="Appearance" xml:space="preserve"><value>Apariencia</value></data>
   <data name="Choose the starting theme for this device." xml:space="preserve"><value>Elige el tema inicial para este dispositivo.</value></data>
+  <data name="Choose the visual style for this browser and a starting theme for this device." xml:space="preserve"><value>Elige el estilo visual de este navegador y el tema inicial de este dispositivo.</value></data>
   <data name="Theme" xml:space="preserve"><value>Tema</value></data>
   <data name="System" xml:space="preserve"><value>Sistema</value></data>
   <data name="Light" xml:space="preserve"><value>Claro</value></data>

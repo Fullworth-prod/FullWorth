@@ -184,7 +184,7 @@ html[data-design="story"] :is(.sample-qualification, .sample-read-only) { margin
         font: 650 clamp(1.05rem, 4.7vw, 1.3rem)/1.2 Inter, system-ui, sans-serif;
         text-align: start;
         white-space: normal;
-        overflow-wrap: normal;
+        overflow-wrap: anywhere;
     }
 
     .sample-table > div:nth-child(1) dd {
@@ -205,10 +205,17 @@ html[data-design="story"] :is(.sample-qualification, .sample-read-only) { margin
 
     .sample-editorial .sample-evidence-disclosure summary {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         justify-content: stretch;
         gap: 4px;
         padding: 12px 0 0;
         font-size: .9rem;
+    }
+
+    .sample-editorial .sample-evidence-disclosure summary > span {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 12px;
     }
 
     .sample-editorial .sample-evidence-disclosure summary > span:first-child {

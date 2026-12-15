@@ -88,7 +88,7 @@ jobs:
         if: steps.backend_changes.outputs.required == 'true'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
-          dotnet-version: 10.0.402
+          dotnet-version: 10.0.405
 
       - name: Cache backend NuGet packages
         if: steps.backend_changes.outputs.required == 'true'
@@ -230,7 +230,7 @@ jobs:
         if: steps.maui_changes.outputs.required == 'true'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
-          dotnet-version: 10.0.402
+          dotnet-version: 10.0.405
 
       - name: Cache MAUI NuGet packages
         if: steps.maui_changes.outputs.required == 'true'
@@ -255,7 +255,8 @@ jobs:
 
   container:
     name: Linux production container
-    runs-on: ubuntu-latest
+    # Playwright 1.55.1 ships browser builds for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read

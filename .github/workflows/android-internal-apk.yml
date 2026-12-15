@@ -91,7 +91,7 @@ jobs:
       - name: Restore Android dependencies
         run: >-
           dotnet restore FullWorth.csproj
-          -p:TargetFrameworks=net10.0-android -p:Configuration=Release -p:RuntimeIdentifier=
+          -p:Configuration=Release -p:RuntimeIdentifier=
           -p:WarningsAsErrors=NU1901%3BNU1902%3BNU1903%3BNU1904
 
       - name: Create ephemeral internal-test signing identity
@@ -109,7 +109,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          dotnet publish FullWorth.csproj --framework net10.0-android --configuration Release --no-restore -p:TargetFrameworks=net10.0-android -p:RuntimeIdentifier= -p:FullWorthApiBaseUrl=https://api.fullworth.org/ -p:AndroidPackageFormats=apk -p:AndroidKeyStore=true -p:AndroidSigningKeyStore="$env:FULLWORTH_INTERNAL_KEYSTORE" -p:AndroidSigningKeyAlias=fullworth-internal -p:AndroidSigningKeyPass="env:FULLWORTH_INTERNAL_SIGNING_PASSWORD" -p:AndroidSigningStorePass="env:FULLWORTH_INTERNAL_SIGNING_PASSWORD"
+          dotnet publish FullWorth.csproj --framework net10.0-android --configuration Release --no-restore -p:RuntimeIdentifier= -p:FullWorthApiBaseUrl=https://api.fullworth.org/ -p:AndroidPackageFormats=apk -p:AndroidKeyStore=true -p:AndroidSigningKeyStore="$env:FULLWORTH_INTERNAL_KEYSTORE" -p:AndroidSigningKeyAlias=fullworth-internal -p:AndroidSigningKeyPass="env:FULLWORTH_INTERNAL_SIGNING_PASSWORD" -p:AndroidSigningStorePass="env:FULLWORTH_INTERNAL_SIGNING_PASSWORD"
 
       - name: Collect installable APK
         id: package

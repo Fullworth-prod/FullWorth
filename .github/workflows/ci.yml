@@ -260,7 +260,7 @@ jobs:
         if: steps.maui_changes.outputs.required == 'true'
         run: >-
           dotnet restore FullWorth.csproj
-          -p:TargetFrameworks=net10.0-android -p:Configuration=Release
+          -p:Configuration=Release
           -p:RuntimeIdentifier=
           -p:WarningsAsErrors=NU1901%3BNU1902%3BNU1903%3BNU1904
 
@@ -268,7 +268,6 @@ jobs:
         if: steps.maui_changes.outputs.required == 'true'
         run: >-
           dotnet build FullWorth.csproj --framework net10.0-android --configuration Release --no-restore
-          -p:TargetFrameworks=net10.0-android
           -p:RuntimeIdentifier=
           -p:FullWorthApiBaseUrl=https://api.billbeacon.net/
 

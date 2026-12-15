@@ -13,6 +13,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  FULLWORTH_DOTNET_SDK: '10.0.405'
+
 jobs:
   backend:
     name: Backend build and tests
@@ -88,7 +91,11 @@ jobs:
         if: steps.backend_changes.outputs.required == 'true'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
-          dotnet-version: 10.0.405
+          dotnet-version: ${{ env.FULLWORTH_DOTNET_SDK }}
+
+      - name: Select the installed .NET 10 SDK
+        if: steps.backend_changes.outputs.required == 'true'
+        run: dotnet new globaljson --sdk-version $env:FULLWORTH_DOTNET_SDK --roll-forward disable
 
       - name: Cache backend NuGet packages
         if: steps.backend_changes.outputs.required == 'true'
@@ -116,7 +123,7 @@ jobs:
 
       - name: Install EF migration verifier
         if: steps.backend_changes.outputs.required == 'true'
-        run: dotnet tool install --global dotnet-ef --version 10.0.11
+        run: dotnet tool install --global dotnet-ef --version 10.0.16
 
       - name: Verify committed migrations match the model
         if: steps.backend_changes.outputs.required == 'true'
@@ -230,7 +237,11 @@ jobs:
         if: steps.maui_changes.outputs.required == 'true'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
-          dotnet-version: 10.0.405
+          dotnet-version: ${{ env.FULLWORTH_DOTNET_SDK }}
+
+      - name: Select the installed .NET 10 SDK
+        if: steps.maui_changes.outputs.required == 'true'
+        run: dotnet new globaljson --sdk-version $env:FULLWORTH_DOTNET_SDK --roll-forward disable
 
       - name: Cache MAUI NuGet packages
         if: steps.maui_changes.outputs.required == 'true'

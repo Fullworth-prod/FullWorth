@@ -197,6 +197,26 @@ export async function verifyThemePairs(page, outputDir) {
       for (const r of controls)
         audit(r.left >= -1 && r.right <= r.viewport + 1 && r.height >= 44,
           label + ": appearance/demo control remains usable: " + JSON.stringify(r));
+
+      if (width <= 760 && large) {
+        const overlappingActions = await surface.evaluate(() => {
+          const brand = document.querySelector(".home-site-shell .site-header .brand-name");
+          if (!brand) return [];
+          const range = document.createRange();
+          range.selectNodeContents(brand);
+          const textRects = [...range.getClientRects()];
+          return [...document.querySelectorAll(".home-site-shell .header-actions > :is(.theme-toggle, .header-action)")]
+            .filter(action => {
+              const bounds = action.getBoundingClientRect();
+              return textRects.some(text =>
+                Math.min(text.right, bounds.right) - Math.max(text.left, bounds.left) > 1 &&
+                Math.min(text.bottom, bounds.bottom) - Math.max(text.top, bounds.top) > 1);
+            })
+            .map(action => action.className);
+        });
+        audit(overlappingActions.length === 0,
+          label + ": enlarged brand text stays clear of header controls: " + overlappingActions.join(", "));
+      }
       geometryCases++;
       if (layoutIssues.length > priorIssues && !issueCaptures.has(label) && issueCaptures.size < 12) {
         issueCaptures.add(label);

@@ -149,7 +149,7 @@ jobs:
 
   maui:
     name: MAUI Android build
-    runs-on: windows-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
 
     steps:
@@ -241,7 +241,7 @@ jobs:
 
       - name: Select the installed .NET 10 SDK
         if: steps.maui_changes.outputs.required == 'true'
-        run: dotnet new globaljson --sdk-version $env:FULLWORTH_DOTNET_SDK --roll-forward disable
+        run: dotnet new globaljson --sdk-version "$FULLWORTH_DOTNET_SDK" --roll-forward disable
 
       - name: Cache MAUI NuGet packages
         if: steps.maui_changes.outputs.required == 'true'
@@ -254,7 +254,7 @@ jobs:
 
       - name: Install MAUI workload
         if: steps.maui_changes.outputs.required == 'true'
-        run: dotnet workload install maui-android --skip-manifest-update
+        run: dotnet workload install maui-android --version "$FULLWORTH_DOTNET_SDK"
 
       - name: Restore MAUI Android dependencies
         if: steps.maui_changes.outputs.required == 'true'

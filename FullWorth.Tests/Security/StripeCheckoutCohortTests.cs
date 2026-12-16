@@ -1,0 +1,206 @@
+using System.Net;
+using System.Net.Http.Json;
+using FullWorth.API.Controllers;
+using FullWorth.API.Data;
+using FullWorth.API.Data.Entities;
+using FullWorth.Tests.Infrastructure;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace FullWorth.Tests.Security;
+
+public sealed class StripeCheckoutCohortTests
+{
+    [Theory]
+    [InlineData(null, null, true, null, false)]
+    [InlineData(null, UserProgramType.InternalTester, true, null, true)]
+    [InlineData("InternalTester", UserProgramType.BetaTester, true, null, false)]
+    [InlineData("InternalTester", UserProgramType.InternalTester, false, null, false)]
+    [InlineData("InternalTester", UserProgramType.InternalTester, true, -1, false)]
+    [InlineData("BetaTester", UserProgramType.BetaTester, true, 1, true)]
+    [InlineData("Invalid", UserProgramType.InternalTester, true, null, false)]
+    [InlineData("All", null, true, null, true)]
+    public async Task CheckoutAndPlansFollowTheCohortBeforeEnforcement(
+        string? cohort,
+        UserProgramType? program,
+        bool active,
+        int? daysUntilEnd,
+        bool canSubscribe)
+    {
+        using var stripe = new TestStripe();
+        await using var api = FullWorthApiFactory.WithStripeBilling();
+        await using var factory = api.WithWebHostBuilder(builder =>
+        {
+            if (cohort is not null)
+            {
+                builder.ConfigureAppConfiguration((_, config) =>
+                    config.AddInMemoryCollection(new Dictionary<string, string?>
+                    {
+                        ["StripeBilling:CheckoutCohort"] = cohort
+                    }));
+            }
+
+            builder.ConfigureTestServices(services => services.AddSingleton<IHttpClientFactory>(stripe));
+        });
+        using var client = factory.CreateClient(HttpsClientOptions());
+        var session = await TestUserAuthentication.RegisterAndLoginAsync(client);
+        TestUserAuthentication.Authorize(client, session);
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var dbContext = scope.ServiceProvider.GetRequiredService<FullWorthDbContext>();
+            var user = await dbContext.Users.SingleAsync(candidate => candidate.Email == session.Email);
+            user.EmailConfirmed = true;
+            stripe.UserId = user.Id;
+
+            if (program is { } membershipProgram)
+            {
+                var now = DateTimeOffset.UtcNow;
+                dbContext.UserProgramMemberships.Add(new UserProgramMembershipEntity
+                {
+                    UserId = user.Id,
+                    Program = membershipProgram,
+                    IsActive = active,
+                    StartsAtUtc = now.AddDays(-2),
+                    EndsAtUtc = daysUntilEnd is { } days ? now.AddDays(days) : null
+                });
+            }
+
+            await dbContext.SaveChangesAsync();
+        }
+
+        var status = await client.GetFromJsonAsync<SubscriptionStatusResponse>("/api/subscription");
+        Assert.NotNull(status);
+        Assert.Equal(canSubscribe, status.BillingAvailable);
+
+        var plans = await client.GetFromJsonAsync<SubscriptionPlanResponse[]>("/api/subscription/plans");
+        Assert.NotNull(plans);
+        Assert.Equal(canSubscribe ? 2 : 0, plans.Length);
+
+        using var response = await client.PostAsJsonAsync(
+            "/api/subscription/checkout",
+            new SubscriptionCheckoutRequest("monthly"));
+        Assert.Equal(canSubscribe ? HttpStatusCode.OK : HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(canSubscribe ? 1 : 0, stripe.CheckoutRequests);
+        if (!canSubscribe)
+        {
+            Assert.Equal(0, stripe.Requests);
+        }
+    }
+
+    [Fact]
+    public async Task PaidSubscriberOutsideTheCheckoutCohortCanManageBilling()
+    {
+        using var stripe = new TestStripe();
+        await using var api = FullWorthApiFactory.WithStripeBilling();
+        await using var factory = api.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services => services.AddSingleton<IHttpClientFactory>(stripe)));
+        using var client = factory.CreateClient(HttpsClientOptions());
+        var session = await TestUserAuthentication.RegisterAndLoginAsync(client);
+        TestUserAuthentication.Authorize(client, session);
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var dbContext = scope.ServiceProvider.GetRequiredService<FullWorthDbContext>();
+            var user = await dbContext.Users.SingleAsync(candidate => candidate.Email == session.Email);
+            stripe.UserId = user.Id;
+            dbContext.SubscriptionEntitlements.Add(new SubscriptionEntitlementEntity
+            {
+                UserId = user.Id,
+                Source = SubscriptionEntitlementSource.Paid,
+                StartsAtUtc = DateTimeOffset.UtcNow.AddDays(-1),
+                EndsAtUtc = DateTimeOffset.UtcNow.AddDays(30)
+            });
+            dbContext.SubscriptionEntitlements.Add(new SubscriptionEntitlementEntity
+            {
+                UserId = user.Id,
+                Source = SubscriptionEntitlementSource.Complimentary,
+                StartsAtUtc = DateTimeOffset.UtcNow.AddDays(-1)
+            });
+            await dbContext.SaveChangesAsync();
+        }
+
+        var status = await client.GetFromJsonAsync<SubscriptionStatusResponse>("/api/subscription");
+        Assert.NotNull(status);
+        Assert.Equal("Complimentary", status.Source);
+        Assert.True(status.IsPaid);
+        Assert.True(status.BillingAvailable);
+
+        using var response = await client.PostAsync("/api/subscription/billing-portal", null);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var redirect = await response.Content.ReadFromJsonAsync<SubscriptionRedirectResponse>();
+        Assert.Equal("https://billing.stripe.com/p/session/test", redirect?.Url);
+    }
+
+    private static WebApplicationFactoryClientOptions HttpsClientOptions() => new()
+    {
+        BaseAddress = new Uri("https://localhost"),
+        AllowAutoRedirect = false
+    };
+
+    private sealed class TestStripe : HttpMessageHandler, IHttpClientFactory
+    {
+        private readonly HttpClient _client;
+
+        public TestStripe() => _client = new HttpClient(this, disposeHandler: false);
+
+        public Guid UserId { get; set; }
+        public int Requests { get; private set; }
+        public int CheckoutRequests { get; private set; }
+
+        public HttpClient CreateClient(string name) => _client;
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Requests++;
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/v1/checkout/sessions")
+            {
+                CheckoutRequests++;
+            }
+
+            object payload = path switch
+            {
+                "/v1/prices/price_billwatch_monthly_test" => Price("monthly", "month", 799),
+                "/v1/prices/price_billwatch_yearly_test" => Price("yearly", "year", 5999),
+                "/v1/customers/search" => new
+                {
+                    data = new[] { new { id = "cus_test", metadata = new { billwatch_user_id = UserId } } }
+                },
+                "/v1/subscriptions" => new { data = Array.Empty<object>() },
+                "/v1/checkout/sessions" => new { url = "https://checkout.stripe.com/c/pay/test" },
+                "/v1/billing_portal/sessions" => new { url = "https://billing.stripe.com/p/session/test" },
+                _ => throw new InvalidOperationException($"Unexpected Stripe request for {path}")
+            };
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(payload)
+            });
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _client.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+
+        private static object Price(string plan, string interval, int amount) => new
+        {
+            id = $"price_billwatch_{plan}_test",
+            active = true,
+            unit_amount = amount,
+            currency = "usd",
+            recurring = new { interval, interval_count = 1 }
+        };
+    }
+}

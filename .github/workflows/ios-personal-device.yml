@@ -43,6 +43,9 @@ jobs:
     needs: contract
     runs-on: macos-15
     timeout-minutes: 40
+    env:
+      FULLWORTH_DOTNET_SDK: '10.0.116'
+      FULLWORTH_IOS_WORKLOAD_SET: '10.0.100'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -50,7 +53,10 @@ jobs:
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: ${{ env.FULLWORTH_DOTNET_SDK }}
+
+      - name: Select the installed .NET 10 SDK
+        run: dotnet new globaljson --sdk-version "$FULLWORTH_DOTNET_SDK" --roll-forward disable
 
       - name: Select Xcode 26.0 required by .NET iOS
         shell: bash
@@ -103,7 +109,7 @@ jobs:
 
 
       - name: Install MAUI iOS workload
-        run: dotnet workload install maui-ios --skip-manifest-update
+        run: dotnet workload install maui-ios --version "$FULLWORTH_IOS_WORKLOAD_SET"
 
       - name: Restore device dependencies
         run: >-

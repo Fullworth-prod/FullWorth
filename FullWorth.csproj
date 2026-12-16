@@ -46,6 +46,10 @@
     </DefaultItemExcludes>
   </PropertyGroup>
 
+  <PropertyGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">
+    <RuntimeIdentifiers Condition="'$(RuntimeIdentifier)' == '' and '$(RuntimeIdentifiers)' == ''">android-arm64;android-x64</RuntimeIdentifiers>
+  </PropertyGroup>
+
   <PropertyGroup Condition="'$(FullWorthUseHostedWebShell)' == 'true'">
     <DefineConstants>$(DefineConstants);FULLWORTH_HOSTED_WEB</DefineConstants>
   </PropertyGroup>

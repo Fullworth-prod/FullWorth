@@ -32,8 +32,10 @@ grep -Fq 'contents: read' "$workflow" ||
     fail "workflow repository permissions are not read-only."
 grep -Fq 'runs-on: macos-15' "$workflow" ||
     fail "iOS build is not pinned to the macos-15 runner that carries the matching iOS 26.0 simulator runtime."
-grep -Fq 'dotnet workload install maui-ios --skip-manifest-update' "$workflow" ||
-    fail "MAUI iOS workload installation is missing."
+grep -Fq "FULLWORTH_IOS_WORKLOAD_SET: '10.0.100'" "$workflow" ||
+    fail "workflow does not pin the workload set compatible with Xcode 26.0."
+grep -Fq 'dotnet workload install maui-ios --version "$FULLWORTH_IOS_WORKLOAD_SET"' "$workflow" ||
+    fail "MAUI iOS workload installation does not use the pinned set."
 
 grep -Fq 'Select Xcode 26.0 required by .NET iOS' "$workflow" ||
     fail "workflow does not explicitly select the Xcode version required by the .NET iOS workload."

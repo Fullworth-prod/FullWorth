@@ -60,8 +60,10 @@ jobs:
   build:
     name: Build installable internal APK
     needs: contract
-    runs-on: windows-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      FULLWORTH_DOTNET_SDK: '10.0.405'
 
     steps:
       - name: Check out repository
@@ -70,7 +72,10 @@ jobs:
       - name: Install .NET 10
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: ${{ env.FULLWORTH_DOTNET_SDK }}
+
+      - name: Select the installed .NET 10 SDK
+        run: dotnet new globaljson --sdk-version "$FULLWORTH_DOTNET_SDK" --roll-forward disable
 
       - name: Cache NuGet packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -81,10 +86,13 @@ jobs:
             nuget-${{ runner.os }}-android-internal-
 
       - name: Install MAUI Android workload
-        run: dotnet workload install maui-android --skip-manifest-update
+        run: dotnet workload install maui-android --version "$FULLWORTH_DOTNET_SDK"
 
       - name: Restore Android dependencies
-        run: dotnet restore FullWorth.csproj -p:WarningsAsErrors=NU1901%3BNU1902%3BNU1903%3BNU1904
+        run: >-
+          dotnet restore FullWorth.csproj
+          -p:Configuration=Release -p:RuntimeIdentifier=
+          -p:WarningsAsErrors=NU1901%3BNU1902%3BNU1903%3BNU1904
 
       - name: Create ephemeral internal-test signing identity
         shell: pwsh
@@ -101,14 +109,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          dotnet publish FullWorth.csproj --framework net10.0-android --configuration Release --no-restore -p:FullWorthApiBaseUrl=https://api.fullworth.org/ -p:AndroidPackageFormats=apk -p:AndroidKeyStore=true -p:AndroidSigningKeyStore="$env:FULLWORTH_INTERNAL_KEYSTORE" -p:AndroidSigningKeyAlias=fullworth-internal -p:AndroidSigningKeyPass="env:FULLWORTH_INTERNAL_SIGNING_PASSWORD" -p:AndroidSigningStorePass="env:FULLWORTH_INTERNAL_SIGNING_PASSWORD"
+          dotnet publish FullWorth.csproj --framework net10.0-android --configuration Release --no-restore -p:RuntimeIdentifier= -p:FullWorthApiBaseUrl=https://api.fullworth.org/ -p:AndroidPackageFormats=apk -p:AndroidKeyStore=true -p:AndroidSigningKeyStore="$env:FULLWORTH_INTERNAL_KEYSTORE" -p:AndroidSigningKeyAlias=fullworth-internal -p:AndroidSigningKeyPass="env:FULLWORTH_INTERNAL_SIGNING_PASSWORD" -p:AndroidSigningStorePass="env:FULLWORTH_INTERNAL_SIGNING_PASSWORD"
 
       - name: Collect installable APK
         id: package
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $publishDir = Join-Path $env:GITHUB_WORKSPACE "bin\Release\net10.0-android\publish"
+          $publishDir = Join-Path $env:GITHUB_WORKSPACE "bin/Release/net10.0-android/publish"
           $signed = @(Get-ChildItem -Path $publishDir -Filter "*-Signed.apk" -File -ErrorAction SilentlyContinue)
           if ($signed.Count -ne 1) {
             Write-Error "Expected exactly one signed APK in $publishDir but found $($signed.Count)."

@@ -176,9 +176,31 @@ try {
   await page.unroute(keyReadPattern, mockedRead);
 
   // Resume the real, owner-scoped API before virtual authenticator enrollment.
+  enrollmentResponses.length = 0;
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForTimeout(900);
-  await page.locator('[data-passkeys="manage"][data-loaded="true"]').waitFor();
+  try {
+    await page.locator('[data-passkeys="manage"][data-loaded="true"]').waitFor();
+  } catch (error) {
+    const recovery = await page.evaluate(() => {
+      const root = document.querySelector('[data-passkeys="manage"]');
+      return {
+        loginPage: location.pathname === "/login",
+        managementPage: location.pathname === "/app/account/security-keys",
+        managementVisible: root?.getClientRects().length > 0,
+        listFailed: root?.dataset.loaded === "error",
+        listPending: root?.dataset.loaded === "pending"
+      };
+    }).catch(() => ({ observationUnavailable: true }));
+    const directReadStatus = await page.request.get("/bff/account/security/passkeys", {
+      maxRedirects: 0,
+      timeout: 3000
+    }).then(result => result.status()).catch(() => null);
+    console.error("Real passkey list recovery: " + JSON.stringify({
+      ...recovery, responses: enrollmentResponses, directReadStatus
+    }));
+    throw error;
+  }
   assert.equal(await management.getByText("Synthetic recoverable key", { exact: false }).count(), 0);
   await management.locator('input[name="currentPassword"]').fill(password);
   await management.locator('input[name="keyName"]').fill("CI virtual platform passkey");

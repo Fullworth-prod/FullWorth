@@ -1,4 +1,5 @@
 using System.Text;
+using FullWorth.API.Authorization;
 using FullWorth.API.Data;
 using FullWorth.API.Data.Entities;
 using FullWorth.API.Services.Contracts;
@@ -42,14 +43,18 @@ public sealed class SubscriptionController(
             .Where(candidate => candidate.UserId == user.Id)
             .ToListAsync(cancellationToken);
 
-        var effective = SubscriptionEntitlementRules.SelectEffectiveEntitlement(
-            entitlements,
-            timeProvider.GetUtcNow());
+        var now = timeProvider.GetUtcNow();
+        var effective = SubscriptionEntitlementRules.SelectEffectiveEntitlement(entitlements, now);
 
         var billing = CreateBillingService();
+        var isPaid = entitlements.Any(entitlement =>
+            entitlement.Source == SubscriptionEntitlementSource.Paid &&
+            SubscriptionEntitlementRules.IsActive(entitlement, now));
+        var billingAvailable = billing.IsConfigured &&
+            (isPaid || await CanStartCheckoutAsync(user.Id, cancellationToken));
         StripeSubscriptionState? providerState = null;
 
-        if (billing.IsConfigured)
+        if (billingAvailable)
         {
             try
             {
@@ -73,8 +78,8 @@ public sealed class SubscriptionController(
                 effective?.StartsAtUtc,
                 effective?.EndsAtUtc,
                 effective?.Source.ToString(),
-                billing.IsConfigured,
-                effective?.Source == SubscriptionEntitlementSource.Paid,
+                billingAvailable,
+                isPaid,
                 providerState?.BillingInterval,
                 providerState?.CancelAtPeriodEnd ?? false,
                 providerState?.Status));
@@ -84,9 +89,15 @@ public sealed class SubscriptionController(
     public async Task<ActionResult<IReadOnlyList<SubscriptionPlanResponse>>> GetPlans(
         CancellationToken cancellationToken)
     {
+        var user = await userManager.GetUserAsync(User);
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
         var billing = CreateBillingService();
 
-        if (!billing.IsConfigured)
+        if (!billing.IsConfigured || !await CanStartCheckoutAsync(user.Id, cancellationToken))
         {
             return Ok(Array.Empty<SubscriptionPlanResponse>());
         }
@@ -140,6 +151,13 @@ public sealed class SubscriptionController(
             return Problem(
                 statusCode: StatusCodes.Status503ServiceUnavailable,
                 title: "Paid subscriptions are not available in this FullWorth environment yet.");
+        }
+
+        if (!await CanStartCheckoutAsync(user.Id, cancellationToken))
+        {
+            return Problem(
+                statusCode: StatusCodes.Status403Forbidden,
+                title: "Paid subscriptions are not available for this FullWorth account yet.");
         }
 
         try
@@ -325,6 +343,22 @@ public sealed class SubscriptionController(
                 result.EntitlementId!.Value,
                 result.Tier!.Value.ToString(),
                 result.EndsAtUtc));
+    }
+
+    private async Task<bool> CanStartCheckoutAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var configuredCohort = configuration[$"{StripeBillingOptions.SectionName}:CheckoutCohort"];
+        var cohort = configuredCohort is null
+            ? SubscriptionRolloutCohort.InternalTester
+            : SubscriptionRolloutCohortRules.Parse(configuredCohort);
+
+        return cohort is { } eligibleCohort &&
+            await SubscriptionRolloutCohortRules.IncludesUserAsync(
+                dbContext,
+                eligibleCohort,
+                userId,
+                timeProvider.GetUtcNow(),
+                cancellationToken);
     }
 
     private StripeBillingService CreateBillingService() =>

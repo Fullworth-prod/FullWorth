@@ -53,6 +53,7 @@ services:
       Subscription__EnforcementEnabled: ${BILLWATCH_SUBSCRIPTION_ENFORCEMENT_ENABLED:-false}
       Subscription__EnforcementCohort: ${BILLWATCH_SUBSCRIPTION_ENFORCEMENT_COHORT:-All}
       StripeBilling__Enabled: ${BILLWATCH_STRIPE_ENABLED:-false}
+      StripeBilling__CheckoutCohort: ${BILLWATCH_SUBSCRIPTION_ENFORCEMENT_COHORT:-InternalTester}
       StripeBilling__MonthlyPriceId: ${STRIPE_MONTHLY_PRICE_ID:-}
       StripeBilling__YearlyPriceId: ${STRIPE_YEARLY_PRICE_ID:-}
       StripeBilling__PublicWebBaseUrl: https://${BILLWATCH_WEB_HOST:?Set BILLWATCH_WEB_HOST}
@@ -196,6 +197,7 @@ services:
       Passkeys__Enabled: ${BILLWATCH_PASSKEYS_ENABLED:-false}
       FullWorthApi__BaseUrl: http://api:8080
       FullWorthApi__HostHeader: ${BILLWATCH_HOST:?Set BILLWATCH_HOST}
+      FullWorthSupport__Email: "${BILLWATCH_SUPPORT_EMAIL:-}"
       ExternalIdentity__Google__ClientId: ${FULLWORTH_GOOGLE_CLIENT_ID:-}
       ExternalIdentity__Apple__ClientId: ${FULLWORTH_APPLE_CLIENT_ID:-}
       DataProtection__KeysPath: /var/lib/billwatch-web/keys

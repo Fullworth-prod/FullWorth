@@ -50,7 +50,12 @@ public sealed class ActiveSubscriptionAuthorizationHandler(
 
         var nowUtc = timeProvider.GetUtcNow();
 
-        if (!await IsTargetedForEnforcementAsync(
+        var cohort = SubscriptionRolloutCohortRules.Parse(
+                configuration["Subscription:EnforcementCohort"])
+            ?? SubscriptionRolloutCohort.All;
+        if (!await SubscriptionRolloutCohortRules.IncludesUserAsync(
+                dbContext,
+                cohort,
                 userId,
                 nowUtc))
         {
@@ -76,49 +81,6 @@ public sealed class ActiveSubscriptionAuthorizationHandler(
         }
 
         telemetry.RecordDenial("inactive_subscription");
-    }
-
-    private async Task<bool> IsTargetedForEnforcementAsync(
-        Guid userId,
-        DateTimeOffset nowUtc)
-    {
-        var cohort = configuration["Subscription:EnforcementCohort"];
-        if (string.IsNullOrWhiteSpace(cohort) ||
-            string.Equals(cohort, "All", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        var programs = string.Equals(
-                cohort,
-                "InternalTester",
-                StringComparison.OrdinalIgnoreCase)
-            ? new[] { Data.Entities.UserProgramType.InternalTester }
-            : string.Equals(
-                cohort,
-                "BetaTester",
-                StringComparison.OrdinalIgnoreCase)
-                ? new[]
-                {
-                    Data.Entities.UserProgramType.InternalTester,
-                    Data.Entities.UserProgramType.BetaTester
-                }
-                : null;
-
-        if (programs is null)
-        {
-            return true;
-        }
-
-        return await dbContext.UserProgramMemberships
-            .AsNoTracking()
-            .AnyAsync(
-                membership => membership.UserId == userId &&
-                    programs.Contains(membership.Program) &&
-                    membership.IsActive &&
-                    membership.StartsAtUtc <= nowUtc &&
-                    (membership.EndsAtUtc == null ||
-                     membership.EndsAtUtc > nowUtc));
     }
 
     private static bool IsSubscriptionAccessExempt(object? resource)

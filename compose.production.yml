@@ -197,6 +197,7 @@ services:
       Passkeys__Enabled: ${BILLWATCH_PASSKEYS_ENABLED:-false}
       FullWorthApi__BaseUrl: http://api:8080
       FullWorthApi__HostHeader: ${BILLWATCH_HOST:?Set BILLWATCH_HOST}
+      FullWorthSupport__Email: "${BILLWATCH_SUPPORT_EMAIL:-}"
       ExternalIdentity__Google__ClientId: ${FULLWORTH_GOOGLE_CLIENT_ID:-}
       ExternalIdentity__Apple__ClientId: ${FULLWORTH_APPLE_CLIENT_ID:-}
       DataProtection__KeysPath: /var/lib/billwatch-web/keys

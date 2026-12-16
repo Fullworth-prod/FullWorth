@@ -1,0 +1,28 @@
+@using System.Net.Mail
+@inject IConfiguration Configuration
+
+@if (_address is not null)
+{
+    <p><a href="@EmailLink">Email FullWorth support</a></p>
+}
+
+@code {
+    private MailAddress? _address;
+
+    private string? EmailLink => _address is null
+        ? null
+        : $"mailto:{Uri.EscapeDataString(_address.User)}@{Uri.EscapeDataString(_address.Host)}";
+
+    protected override void OnInitialized()
+    {
+        var configured = Configuration["FullWorthSupport:Email"]?.Trim();
+        if (string.IsNullOrEmpty(configured) || configured.Any(char.IsControl))
+            return;
+
+        if (MailAddress.TryCreate(configured, out var address) &&
+            string.Equals(configured, address.Address, StringComparison.Ordinal))
+        {
+            _address = address;
+        }
+    }
+}

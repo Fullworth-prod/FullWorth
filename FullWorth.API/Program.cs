@@ -243,6 +243,7 @@ builder.Services.AddDbContext<FullWorthDbContext>(
 builder.Services
     .AddIdentityApiEndpoints<ApplicationUser>()
     .AddRoles<IdentityRole<Guid>>()
+    .AddUserStore<FullWorthUserStore>()
     .AddEntityFrameworkStores<FullWorthDbContext>();
 
 builder.Services.AddSingleton<PasskeyCeremonyStore>();

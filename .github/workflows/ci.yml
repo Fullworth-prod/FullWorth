@@ -13,6 +13,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  FULLWORTH_DOTNET_SDK: '10.0.405'
+
 jobs:
   backend:
     name: Backend build and tests
@@ -86,9 +89,13 @@ jobs:
 
       - name: Install .NET 10
         if: steps.backend_changes.outputs.required == 'true'
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
-          dotnet-version: 10.0.402
+          dotnet-version: ${{ env.FULLWORTH_DOTNET_SDK }}
+
+      - name: Select the installed .NET 10 SDK
+        if: steps.backend_changes.outputs.required == 'true'
+        run: dotnet new globaljson --sdk-version $env:FULLWORTH_DOTNET_SDK --roll-forward disable
 
       - name: Cache backend NuGet packages
         if: steps.backend_changes.outputs.required == 'true'
@@ -116,7 +123,7 @@ jobs:
 
       - name: Install EF migration verifier
         if: steps.backend_changes.outputs.required == 'true'
-        run: dotnet tool install --global dotnet-ef --version 10.0.11
+        run: dotnet tool install --global dotnet-ef --version 10.0.16
 
       - name: Verify committed migrations match the model
         if: steps.backend_changes.outputs.required == 'true'
@@ -142,7 +149,7 @@ jobs:
 
   maui:
     name: MAUI Android build
-    runs-on: windows-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
 
     steps:
@@ -228,9 +235,13 @@ jobs:
 
       - name: Install .NET 10
         if: steps.maui_changes.outputs.required == 'true'
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
-          dotnet-version: 10.0.402
+          dotnet-version: ${{ env.FULLWORTH_DOTNET_SDK }}
+
+      - name: Select the installed .NET 10 SDK
+        if: steps.maui_changes.outputs.required == 'true'
+        run: dotnet new globaljson --sdk-version "$FULLWORTH_DOTNET_SDK" --roll-forward disable
 
       - name: Cache MAUI NuGet packages
         if: steps.maui_changes.outputs.required == 'true'
@@ -243,19 +254,27 @@ jobs:
 
       - name: Install MAUI workload
         if: steps.maui_changes.outputs.required == 'true'
-        run: dotnet workload install maui-android --skip-manifest-update
+        run: dotnet workload install maui-android --version "$FULLWORTH_DOTNET_SDK"
 
       - name: Restore MAUI Android dependencies
         if: steps.maui_changes.outputs.required == 'true'
-        run: dotnet restore FullWorth.csproj -p:WarningsAsErrors=NU1901%3BNU1902%3BNU1903%3BNU1904
+        run: >-
+          dotnet restore FullWorth.csproj
+          -p:Configuration=Release
+          -p:RuntimeIdentifier=
+          -p:WarningsAsErrors=NU1901%3BNU1902%3BNU1903%3BNU1904
 
       - name: Build MAUI Android
         if: steps.maui_changes.outputs.required == 'true'
-        run: dotnet build FullWorth.csproj --framework net10.0-android --configuration Release --no-restore -p:FullWorthApiBaseUrl=https://api.billbeacon.net/
+        run: >-
+          dotnet build FullWorth.csproj --framework net10.0-android --configuration Release --no-restore
+          -p:RuntimeIdentifier=
+          -p:FullWorthApiBaseUrl=https://api.billbeacon.net/
 
   container:
     name: Linux production container
-    runs-on: ubuntu-latest
+    # Playwright 1.55.1 ships browser builds for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -1089,7 +1108,10 @@ jobs:
         if: steps.container_changes.outputs.required == 'true'
         shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          # Report the failing shell line, not the command or any sensitive request data.
+          # This preserves every containment assertion while diagnosing silent exits.
+          trap 'status=$?; printf "OCR containment assertion failed at step line %s (status %s).\\n" "$LINENO" "$status" >&2' ERR
           shopt -s nullglob
 
           image_file="$(mktemp)"
@@ -1431,21 +1453,6 @@ jobs:
           FULLWORTH_VISUAL_BASE_URL: https://web.localhost
         run: node FullWorth.VisualTests/native-auth-startup-acceptance.mjs
 
-      - name: Capture visual acceptance screenshots
-        if: steps.visual_changes.outputs.required == 'true'
-        env:
-          FULLWORTH_VISUAL_BASE_URL: https://web.localhost
-        run: node FullWorth.VisualTests/visual-acceptance.mjs
-
-      - name: Upload visual acceptance screenshots
-        if: always() && steps.visual_changes.outputs.required == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: fullworth-visual-${{ github.run_id }}
-          path: FullWorth.VisualTests/artifacts
-          if-no-files-found: warn
-          retention-days: 7
-
       - name: Verify passkey browser continuation in isolated CI
         if: steps.visual_changes.outputs.required == 'true'
         shell: bash
@@ -1468,6 +1475,21 @@ jobs:
         with:
           name: fullworth-passkey-choice
           path: FullWorth.VisualTests/artifacts/password-once-passkey-choice-mobile.png
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Capture visual acceptance screenshots
+        if: steps.visual_changes.outputs.required == 'true'
+        env:
+          FULLWORTH_VISUAL_BASE_URL: https://web.localhost
+        run: node FullWorth.VisualTests/visual-acceptance.mjs
+
+      - name: Upload visual acceptance screenshots
+        if: always() && steps.visual_changes.outputs.required == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fullworth-visual-${{ github.run_id }}
+          path: FullWorth.VisualTests/artifacts
           if-no-files-found: warn
           retention-days: 7
 

@@ -835,3 +835,47 @@ html[data-design] .home-site-shell .footer-copy { white-space: normal; overflow-
 html[data-design="workspace"] .home-site-shell .site-header {
     --bw-surface-soft: #1646ad; --bw-surface-hover: #0d3a92;
 }
+
+/* Keep the public home header usable as one compact navigation surface on phones. */
+@media (max-width: 760px) {
+    html[data-design] .home-site-shell .header-inner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 8px 12px;
+        padding: 12px 20px;
+    }
+
+    html[data-design] .home-site-shell .brand {
+        margin-inline-end: auto;
+        flex-wrap: nowrap;
+        gap: 9px;
+    }
+
+    html[data-design] .home-site-shell .brand-name {
+        font-size: 1.25rem;
+        overflow-wrap: anywhere;
+    }
+
+    html[data-design] .home-site-shell .desktop-nav {
+        display: none;
+    }
+
+    html[data-design] .home-site-shell .header-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px 12px;
+    }
+
+    html[data-design] .home-site-shell .header-actions > .header-action {
+        min-height: 44px;
+        padding-inline: 4px;
+        white-space: normal;
+    }
+
+    html[data-design] .home-site-shell .header-actions > .header-action[href="/register"] {
+        display: none;
+    }
+
+}

@@ -1,3 +1,13 @@
+## Verified production release — December 18, 2026
+
+`master` is the release branch at candidate `5ea2914e65710f849a76b27eed451f432528e235`.
+
+Currently verified live production release: `5ea2914e65710f849a76b27eed451f432528e235`.
+
+The paid pilot still requires Stripe approval and verification of live checkout, signed notifications, and cancellation. [Guarded production deployment](https://github.com/Fullworth-prod/FullWorth/actions/runs/50238614957) and [authenticated API and web smoke test](https://github.com/Fullworth-prod/FullWorth/actions/runs/50239075486).
+
+---
+
 ## Promoted candidate and acceptance status — November 10, 2026
 
 `master` is the release branch at candidate `8472e7cbf8efb4aa6ae95968afb39b9a0bf81335`.

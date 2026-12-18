@@ -686,7 +686,6 @@ public sealed class StripeBillingService(
         var status = GetString(subscription, "status") ?? "unknown";
         var currentPeriodStart = FromUnixSeconds(GetInt64(subscription, "current_period_start"));
         var currentPeriodEnd = FromUnixSeconds(GetInt64(subscription, "current_period_end"));
-        var cancelAtPeriodEnd = GetBoolean(subscription, "cancel_at_period_end") ?? false;
         var billingInterval = "monthly";
         var isFullWorthPlan = false;
 
@@ -727,6 +726,11 @@ public sealed class StripeBillingService(
                 break;
             }
         }
+
+        // Stripe's portal can report a cancellation as a timestamp matching the item's period end.
+        var cancelAt = FromUnixSeconds(GetInt64(subscription, "cancel_at"));
+        var cancelAtPeriodEnd = GetBoolean(subscription, "cancel_at_period_end") == true ||
+            (currentPeriodEnd is not null && cancelAt == currentPeriodEnd);
 
         return new StripeSubscriptionState(
             status,
@@ -946,6 +950,7 @@ public sealed class StripeBillingService(
 
     private static long? GetInt64(JsonElement element, string propertyName) =>
         element.TryGetProperty(propertyName, out var property) &&
+        property.ValueKind == JsonValueKind.Number &&
         property.TryGetInt64(out var value)
             ? value
             : null;

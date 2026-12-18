@@ -1,3 +1,17 @@
+## Verified production release — December 18, 2026
+
+Current release candidate on `master`:
+
+`5ea2914e65710f849a76b27eed451f432528e235`
+
+Current verified live production release marker:
+
+`5ea2914e65710f849a76b27eed451f432528e235`
+
+Stripe's live account review and live payment lifecycle proof are still open. [Guarded production deployment](https://github.com/Fullworth-prod/FullWorth/actions/runs/50238614957) and [authenticated API and web smoke test](https://github.com/Fullworth-prod/FullWorth/actions/runs/50239075486).
+
+---
+
 ## Promoted candidate and acceptance status — November 10, 2026
 
 Current release candidate on `master`:

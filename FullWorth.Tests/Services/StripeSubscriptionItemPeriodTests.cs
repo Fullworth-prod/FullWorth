@@ -130,6 +130,36 @@ public sealed class StripeSubscriptionItemPeriodTests
         Assert.Equal(end, entitlement.EndsAtUtc);
     }
 
+    [Theory]
+    [InlineData(0, false, true)]
+    [InlineData(1, false, false)]
+    [InlineData(null, false, false)]
+    [InlineData(null, true, true)]
+    public async Task ScheduledCancellationMatchesTheFullWorthPeriodEnd(
+        int? cancelOffsetDays, bool legacyCancelFlag, bool expectedCancellation)
+    {
+        var start = Now.AddDays(-5);
+        var end = Now.AddDays(25);
+        var unrelatedEnd = end.AddDays(1);
+        var subscription = Subscription([
+            Item("price_unrelated", start, unrelatedEnd),
+            Item(MonthlyPrice, start, end)
+        ], start, unrelatedEnd);
+        subscription["cancel_at_period_end"] = legacyCancelFlag;
+        long? cancelAt = cancelOffsetDays is { } offset ? end.AddDays(offset).ToUnixTimeSeconds() : null;
+        subscription["cancel_at"] = JsonSerializer.SerializeToElement(cancelAt);
+        using var fixture = await CreateAsync(subscription);
+
+        var state = await fixture.Billing.GetCurrentSubscriptionAsync(
+            fixture.UserId, null, CancellationToken.None);
+
+        Assert.NotNull(state);
+        Assert.Equal(expectedCancellation, state.CancelAtPeriodEnd);
+        Assert.Equal(end, state.CurrentPeriodEndUtc);
+        Assert.True(state.IsEntitled(Now));
+        Assert.False(state.IsEntitled(end));
+    }
+
     private static Dictionary<string, object> Item(
         string price, DateTimeOffset? start = null, DateTimeOffset? end = null)
     {

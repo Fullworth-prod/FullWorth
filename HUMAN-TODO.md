@@ -2,13 +2,13 @@
 
 Current release candidate on `master`:
 
-`5ea2914e65710f849a76b27eed451f432528e235`
+`ff6965640567dd5442e31c9ee74c89931e6ca50f`
 
 Current verified live production release marker:
 
-`5ea2914e65710f849a76b27eed451f432528e235`
+`ff6965640567dd5442e31c9ee74c89931e6ca50f`
 
-Stripe's live account review and live payment lifecycle proof are still open. [Guarded production deployment](https://github.com/Fullworth-prod/FullWorth/actions/runs/50238614957) and [authenticated API and web smoke test](https://github.com/Fullworth-prod/FullWorth/actions/runs/50239075486).
+Stripe's live account review and live payment lifecycle proof are still open. [Guarded production deployment](https://github.com/Fullworth-prod/FullWorth/actions/runs/50398944664) and [authenticated API and web smoke test](https://github.com/Fullworth-prod/FullWorth/actions/runs/50399463784).
 
 ---
 

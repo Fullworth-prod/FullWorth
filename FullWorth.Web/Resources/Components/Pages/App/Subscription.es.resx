@@ -52,6 +52,8 @@
   <data name="Your paid plan will not renew after the current billing period." xml:space="preserve"><value>Tu plan de pago no se renovará al finalizar el período de facturación actual.</value></data>
   <data name="Opening…" xml:space="preserve"><value>Abriendo…</value></data>
   <data name="Manage billing" xml:space="preserve"><value>Gestionar facturación</value></data>
+  <data name="Subscription payment past due" xml:space="preserve"><value>Pago de suscripción vencido</value></data>
+  <data name="Open billing to update your payment method or pay the outstanding invoice." xml:space="preserve"><value>Abre la facturación para actualizar tu método de pago o pagar la factura pendiente.</value></data>
   <data name="Simple pricing" xml:space="preserve"><value>Precios sencillos</value></data>
   <data name="Choose how you want to pay" xml:space="preserve"><value>Elige cómo quieres pagar</value></data>
   <data name="Choose a billing interval. Review the final price and renewal terms in secure checkout before paying." xml:space="preserve"><value>Elige un intervalo de facturación. Revisa el precio final y las condiciones de renovación en el proceso de pago seguro antes de pagar.</value></data>

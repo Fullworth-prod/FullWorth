@@ -135,6 +135,64 @@ public sealed class StripeCheckoutCohortTests
         Assert.Equal("https://billing.stripe.com/p/session/test", redirect?.Url);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PastDueSubscriberCanRecoverBillingWithoutStartingAnotherCheckout(bool canStartCheckout)
+    {
+        using var stripe = new TestStripe { SubscriptionStatus = "past_due" };
+        await using var api = FullWorthApiFactory.WithStripeBilling();
+        await using var factory = api.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services => services.AddSingleton<IHttpClientFactory>(stripe)));
+        using var client = factory.CreateClient(HttpsClientOptions());
+        var session = await TestUserAuthentication.RegisterAndLoginAsync(client);
+        TestUserAuthentication.Authorize(client, session);
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var dbContext = scope.ServiceProvider.GetRequiredService<FullWorthDbContext>();
+            var user = await dbContext.Users.SingleAsync(candidate => candidate.Email == session.Email);
+            user.EmailConfirmed = true;
+            stripe.UserId = user.Id;
+            var now = DateTimeOffset.UtcNow;
+            dbContext.SubscriptionEntitlements.Add(new SubscriptionEntitlementEntity
+            {
+                UserId = user.Id,
+                Source = SubscriptionEntitlementSource.Paid,
+                StartsAtUtc = now.AddDays(-31),
+                EndsAtUtc = now.AddDays(-1)
+            });
+            if (canStartCheckout)
+            {
+                dbContext.UserProgramMemberships.Add(new UserProgramMembershipEntity
+                {
+                    UserId = user.Id,
+                    Program = UserProgramType.InternalTester,
+                    StartsAtUtc = now.AddDays(-1)
+                });
+            }
+            await dbContext.SaveChangesAsync();
+        }
+
+        var status = await client.GetFromJsonAsync<SubscriptionStatusResponse>("/api/subscription");
+        Assert.NotNull(status);
+        Assert.False(status.IsActive);
+        Assert.False(status.IsPaid);
+        Assert.True(status.BillingAvailable);
+        Assert.Equal("past_due", status.ProviderStatus);
+
+        using var checkout = await client.PostAsJsonAsync(
+            "/api/subscription/checkout",
+            new SubscriptionCheckoutRequest("monthly"));
+        Assert.Equal(canStartCheckout ? HttpStatusCode.BadRequest : HttpStatusCode.Forbidden, checkout.StatusCode);
+        Assert.Equal(0, stripe.CheckoutRequests);
+
+        using var portal = await client.PostAsync("/api/subscription/billing-portal", null);
+        Assert.Equal(HttpStatusCode.OK, portal.StatusCode);
+        var redirect = await portal.Content.ReadFromJsonAsync<SubscriptionRedirectResponse>();
+        Assert.Equal("https://billing.stripe.com/p/session/test", redirect?.Url);
+    }
+
     private static WebApplicationFactoryClientOptions HttpsClientOptions() => new()
     {
         BaseAddress = new Uri("https://localhost"),
@@ -148,6 +206,7 @@ public sealed class StripeCheckoutCohortTests
         public TestStripe() => _client = new HttpClient(this, disposeHandler: false);
 
         public Guid UserId { get; set; }
+        public string? SubscriptionStatus { get; init; }
         public int Requests { get; private set; }
         public int CheckoutRequests { get; private set; }
 
@@ -171,6 +230,18 @@ public sealed class StripeCheckoutCohortTests
                 "/v1/customers/search" => new
                 {
                     data = new[] { new { id = "cus_test", metadata = new { billwatch_user_id = UserId } } }
+                },
+                "/v1/subscriptions" when SubscriptionStatus is { } status => new
+                {
+                    data = new[]
+                    {
+                        new
+                        {
+                            status,
+                            current_period_end = DateTimeOffset.UtcNow.AddDays(29).ToUnixTimeSeconds(),
+                            items = new { data = new[] { new { price = new { id = "price_billwatch_monthly_test" } } } }
+                        }
+                    }
                 },
                 "/v1/subscriptions" => new { data = Array.Empty<object>() },
                 "/v1/checkout/sessions" => new { url = "https://checkout.stripe.com/c/pay/test" },

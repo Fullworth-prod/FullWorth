@@ -54,7 +54,8 @@ public sealed class SubscriptionController(
             (isPaid || await CanStartCheckoutAsync(user.Id, cancellationToken));
         StripeSubscriptionState? providerState = null;
 
-        if (billingAvailable)
+        if (billing.IsConfigured &&
+            (billingAvailable || entitlements.Any(entitlement => entitlement.Source == SubscriptionEntitlementSource.Paid)))
         {
             try
             {
@@ -78,7 +79,7 @@ public sealed class SubscriptionController(
                 effective?.StartsAtUtc,
                 effective?.EndsAtUtc,
                 effective?.Source.ToString(),
-                billingAvailable,
+                billingAvailable || providerState?.IsPastDue == true,
                 isPaid,
                 providerState?.BillingInterval,
                 providerState?.CancelAtPeriodEnd ?? false,

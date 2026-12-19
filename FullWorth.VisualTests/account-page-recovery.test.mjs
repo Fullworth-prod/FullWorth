@@ -10,13 +10,14 @@ export async function verifyAccountPageRecovery(page, outputDir) {
   const counts = new Map(), writes = [], failures = new Set(), malformed = new Set();
   let emailConfirmed = true;
   let displayName = "Synthetic profile", profileMode = "ok", statusMode = "ok", plansMode = "ok";
+  let providerStatus = null;
   let active = false, paid = false, billing = true, redeemMode = "lost", holdProfile, releaseProfile, holdCheckout, releaseCheckout;
   let releaseRead, holdRead = false;
   const security = () => ({ displayName, email: "synthetic-account@example.test", emailConfirmed,
     twoFactorEnabled: true, hasAuthenticatorKey: true, recoveryCodesLeft: 3 });
   const status = () => ({ isActive: active, tier: active ? "FullWorth" : null, startsAtUtc: null,
     endsAtUtc: null, source: active ? "Synthetic fixture" : null, billingAvailable: billing,
-    isPaid: paid, billingInterval: paid ? "monthly" : null, cancelAtPeriodEnd: false, providerStatus: null });
+    isPaid: paid, billingInterval: paid ? "monthly" : null, cancelAtPeriodEnd: false, providerStatus });
   const count = endpoint => counts.get(endpoint) || 0;
   const pattern = /\/bff\/(?:account\/(?:security(?:\/(?:profile|email(?:\/verification)?))?|preferences)|subscription(?:\/.*)?)$/;
   const handler = async route => {
@@ -318,6 +319,20 @@ export async function verifyAccountPageRecovery(page, outputDir) {
     await button("Manage billing").click();
     await page.getByText("FullWorth could not open subscription management.", { exact: true }).waitFor();
     assert.equal(await button("Manage billing").isEnabled(), true); await checkNoCanary();
+
+    active = false; paid = false; providerStatus = "past_due";
+    const plansBeforeRecovery = count("/bff/subscription/plans");
+    const portalWritesBeforeRecovery = writes.filter(w => w.endpoint.endsWith("/billing-portal")).length;
+    await goto("/app/subscription");
+    await page.getByText("Subscription payment past due", { exact: true }).waitFor();
+    assert.equal(await button("Choose monthly").count(), 0);
+    assert.equal(await button("Retry paid plans").count(), 0);
+    assert.equal(count("/bff/subscription/plans"), plansBeforeRecovery);
+    await button("Manage billing").click();
+    await page.getByText("FullWorth could not open subscription management.", { exact: true }).waitFor();
+    assert.equal(writes.filter(w => w.endpoint.endsWith("/billing-portal")).length, portalWritesBeforeRecovery + 1);
+    await checkNoCanary();
+    providerStatus = null;
 
     statusMode = "malformed";
     await goto("/app/subscription"); await button("Retry access status").waitFor();

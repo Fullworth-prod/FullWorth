@@ -76,6 +76,12 @@ public sealed class StripeBillingService(
             email,
             cancellationToken);
 
+        if (current?.IsPastDue == true)
+        {
+            throw new StripeBillingException(
+                "Resolve the outstanding subscription payment in Manage billing before starting a new plan.");
+        }
+
         if (current?.IsEntitled(timeProvider.GetUtcNow()) == true)
         {
             throw new StripeBillingException(
@@ -207,7 +213,10 @@ public sealed class StripeBillingService(
                 continue;
             }
 
-            fallback ??= state;
+            if (fallback is null || (state.IsPastDue && !fallback.IsPastDue))
+            {
+                fallback = state;
+            }
 
             if (state.IsEntitled(now))
             {
@@ -412,6 +421,13 @@ public sealed class StripeBillingService(
         CancellationToken cancellationToken,
         bool saveChanges = true)
     {
+        // Stripe can advance the billing period before collecting the renewal.
+        // Preserve any existing paid-through date until the payment succeeds.
+        if (state?.IsPastDue == true)
+        {
+            return;
+        }
+
         var userExists =
             await userExistenceGateway.ExistsAsync(
                 userId,
@@ -980,11 +996,13 @@ public sealed record StripeSubscriptionState(
     bool CancelAtPeriodEnd,
     bool IsFullWorthPlan)
 {
+    public bool IsPastDue =>
+        IsFullWorthPlan && string.Equals(Status, "past_due", StringComparison.OrdinalIgnoreCase);
+
     public bool IsEntitled(DateTimeOffset nowUtc) =>
         IsFullWorthPlan &&
         (string.Equals(Status, "active", StringComparison.OrdinalIgnoreCase) ||
-         string.Equals(Status, "trialing", StringComparison.OrdinalIgnoreCase) ||
-         string.Equals(Status, "past_due", StringComparison.OrdinalIgnoreCase)) &&
+         string.Equals(Status, "trialing", StringComparison.OrdinalIgnoreCase)) &&
         CurrentPeriodEndUtc is not null &&
         CurrentPeriodEndUtc > nowUtc;
 }

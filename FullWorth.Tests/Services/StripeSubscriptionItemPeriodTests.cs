@@ -160,6 +160,41 @@ public sealed class StripeSubscriptionItemPeriodTests
         Assert.False(state.IsEntitled(end));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(-1)]
+    [InlineData(5)]
+    public async Task FailedRenewalPreservesPaidThroughDateUntilPaymentRecovers(
+        int? paidThroughOffsetDays)
+    {
+        var subscription = Subscription([
+            Item(MonthlyPrice, Now.AddDays(-1), Now.AddDays(29))
+        ]);
+        subscription["status"] = "past_due";
+        using var fixture = await CreateAsync(subscription);
+        var prior = await fixture.Db.SubscriptionEntitlements.SingleAsync();
+        DateTimeOffset? paidThrough = paidThroughOffsetDays is { } offset ? Now.AddDays(offset) : null;
+        if (paidThrough is { } end)
+            prior.EndsAtUtc = end;
+        else
+            fixture.Db.SubscriptionEntitlements.Remove(prior);
+        await fixture.Db.SaveChangesAsync();
+
+        await ReconcileAsync(fixture, webhook: true, eventType: "customer.subscription.updated");
+
+        var afterFailure = await fixture.Db.SubscriptionEntitlements.SingleOrDefaultAsync();
+        Assert.Equal(paidThrough, afterFailure?.EndsAtUtc);
+        Assert.NotEqual(true, afterFailure?.IsRevoked);
+        Assert.Equal(1, await fixture.Db.StripeWebhookEvents.CountAsync());
+
+        subscription["status"] = "active";
+        await ReconcileAsync(fixture, webhook: false);
+
+        var recovered = await fixture.Db.SubscriptionEntitlements.SingleAsync();
+        Assert.Equal(Now.AddDays(29), recovered.EndsAtUtc);
+        Assert.False(recovered.IsRevoked);
+    }
+
     private static Dictionary<string, object> Item(
         string price, DateTimeOffset? start = null, DateTimeOffset? end = null)
     {
@@ -183,7 +218,8 @@ public sealed class StripeSubscriptionItemPeriodTests
         return subscription;
     }
 
-    private static async Task ReconcileAsync(Fixture fixture, bool webhook)
+    private static async Task ReconcileAsync(
+        Fixture fixture, bool webhook, string eventType = "checkout.session.completed")
     {
         if (!webhook)
         {
@@ -195,7 +231,7 @@ public sealed class StripeSubscriptionItemPeriodTests
         var payload = JsonSerializer.Serialize(new
         {
             id = "evt_syntheticitemperiod",
-            type = "checkout.session.completed",
+            type = eventType,
             data = new
             {
                 @object = new

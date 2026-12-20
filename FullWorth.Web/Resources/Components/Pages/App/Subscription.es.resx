@@ -98,4 +98,5 @@
   <data name="Your free trial will end without renewing." xml:space="preserve"><value>Tu prueba gratuita terminará sin renovarse.</value></data>
   <data name="7 days free, then {0} per {1} until canceled. Payment method required. Cancel before your trial ends to avoid a charge." xml:space="preserve"><value>7 días gratis, después {0} por {1} hasta cancelar. Se requiere un método de pago. Cancela antes de que termine la prueba para evitar un cargo.</value></data>
   <data name="Start 7-day free trial" xml:space="preserve"><value>Iniciar prueba gratuita de 7 días</value></data>
+  <data name="Subscription access" xml:space="preserve"><value>Acceso por suscripción</value></data>
 </root>

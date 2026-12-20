@@ -83,7 +83,7 @@
                 <div class="subscription-status-grid">
                     <div>
                         <span>@L["Access"]</span>
-                        <strong>@(TrialActive ? L["7-day free trial"] : _status.IsPaid ? L["Paid subscription"] : L["Included access"])</strong>
+                        <strong>@(TrialActive ? L["7-day free trial"] : _status.IsPaid ? (string.IsNullOrWhiteSpace(_status.ProviderStatus) ? L["Subscription access"] : L["Paid subscription"]) : L["Included access"])</strong>
                     </div>
 
                     <div>

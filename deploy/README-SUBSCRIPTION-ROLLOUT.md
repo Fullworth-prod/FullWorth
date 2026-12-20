@@ -11,6 +11,10 @@ BILLWATCH_SUBSCRIPTION_ROLLOUT_PREFLIGHT=true \
 
 The production `.env.production` must be a non-symlink mode-600 file. Preflight requires Stripe to be enabled, requires non-placeholder Stripe secret/webhook/price identifiers with expected prefixes, requires subscription enforcement to remain disabled, and requires the configured cohort to equal `InternalTester` unless an operator deliberately supplies `BILLWATCH_SUBSCRIPTION_ROLLOUT_EXPECTED_COHORT`.
 
+## Seven-day free trial
+
+The trial is off by default. See [the trial rollout guide](STRIPE-FREE-TRIAL.md) for opt-in configuration, Stripe reminders, cancellation, and sandbox evidence before enabling it.
+
 ## Controlled subscription lifecycle proof
 
 After preflight passes, use `deploy/smoke-subscription-lifecycle.sh` with dedicated tester accounts. The harness is read-only by default: it authenticates, verifies the current subscription status, checks that the plans surface is healthy, validates expected paid/active state when supplied, and rejects responses that expose credentials or internal-storage fields.

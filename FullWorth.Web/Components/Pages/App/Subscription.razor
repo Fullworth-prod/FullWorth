@@ -83,7 +83,7 @@
                 <div class="subscription-status-grid">
                     <div>
                         <span>@L["Access"]</span>
-                        <strong>@(_status.IsPaid ? L["Paid subscription"] : L["Included access"])</strong>
+                        <strong>@(TrialActive ? L["7-day free trial"] : _status.IsPaid ? (string.IsNullOrWhiteSpace(_status.ProviderStatus) ? L["Subscription access"] : L["Paid subscription"]) : L["Included access"])</strong>
                     </div>
 
                     <div>
@@ -92,7 +92,7 @@
                     </div>
 
                     <div>
-                        <span>@(_status.CancelAtPeriodEnd ? L["Access ends"] : L["Current period"])</span>
+                        <span>@(TrialActive ? L["Trial ends"] : _status.CancelAtPeriodEnd ? L["Access ends"] : L["Current period"])</span>
                         <strong>
                             @if (_status.EndsAtUtc is null)
                             {
@@ -108,11 +108,19 @@
                     </div>
                 </div>
 
+                @if (TrialActive && !_status.CancelAtPeriodEnd)
+                {
+                    <div class="subscription-notice">
+                        <strong>@L["Your free trial is active."]</strong>
+                        <span>@L["Your selected plan renews automatically at the end of the trial. Manage billing to cancel before then."]</span>
+                    </div>
+                }
+
                 @if (_status.IsPaid && _status.CancelAtPeriodEnd)
                 {
                     <div class="subscription-notice warning">
                         <strong>@L["Cancellation scheduled"]</strong>
-                        <span>@L["Your paid plan will not renew after the current billing period."]</span>
+                        <span>@(TrialActive ? L["Your free trial will end without renewing."] : L["Your paid plan will not renew after the current billing period."])</span>
                     </div>
                 }
 
@@ -195,6 +203,11 @@
                                 }
                             </div>
 
+                            @if (plan.TrialDays == 7)
+                            {
+                                <p class="subscription-notice">@L["7 days free, then {0} per {1} until canceled. Payment method required. Cancel before your trial ends to avoid a charge.", FormatMoney(plan.UnitAmount, plan.Currency), isYearly ? L["year"] : L["month"]]</p>
+                            }
+
                             <div class="subscription-feature-list">
                                 <span>✓ @L["Recurring bill monitoring"]</span>
                                 <span>✓ @L["Bill change detection"]</span>
@@ -204,8 +217,8 @@
 
                             <button class="subscription-action subscription-plan-action"
                                     disabled="@(_working || _reading || _redemptionUncertain)"
-                                    @onclick="() => StartCheckoutAsync(plan.BillingInterval)">
-                                @(_operation == SubscriptionOperation.Checkout ? L["Opening secure checkout…"] : L["Choose {0}", isYearly ? L["Yearly"].Value.ToLowerInvariant() : L["Monthly"].Value.ToLowerInvariant()])
+                                    @onclick="() => StartCheckoutAsync(plan.BillingInterval, plan.TrialDays)">
+                                @(_operation == SubscriptionOperation.Checkout ? L["Opening secure checkout…"] : plan.TrialDays == 7 ? L["Start 7-day free trial"] : L["Choose {0}", isYearly ? L["Yearly"].Value.ToLowerInvariant() : L["Monthly"].Value.ToLowerInvariant()])
                             </button>
                         </article>
                     }
@@ -302,6 +315,10 @@
     private bool _working => _operation != SubscriptionOperation.None;
     private bool _reading, _plansLoading, _statusLoadFailed, _plansLoadFailed, _redemptionUncertain, _disposed;
 
+    private bool TrialActive =>
+        _status is { IsActive: true, IsPaid: true, Source: "Paid" } &&
+        string.Equals(_status.ProviderStatus, "trialing", StringComparison.OrdinalIgnoreCase);
+
     private bool PaymentPastDue =>
         _status is { BillingAvailable: true } &&
         string.Equals(_status.ProviderStatus, "past_due", StringComparison.OrdinalIgnoreCase);
@@ -337,7 +354,7 @@
                 await ReadStatusAsync();
                 if (!_disposed && !_statusLoadFailed)
                     SetMessage(_status is { IsActive: true, IsPaid: true }
-                        ? L["Your paid FullWorth access is active."]
+                        ? (TrialActive ? L["Your free trial is active."] : L["Your paid FullWorth access is active."])
                         : L["Checkout returned, but paid access is not confirmed yet. Refresh this page shortly."],
                         succeeded: _status is { IsActive: true, IsPaid: true });
             }
@@ -405,14 +422,14 @@
         finally { _plansLoading = false; if (!_disposed) StateHasChanged(); }
     }
 
-    private async Task StartCheckoutAsync(string billingInterval)
+    private async Task StartCheckoutAsync(string billingInterval, int trialDays)
     {
         if (_disposed || _working || _reading || _redemptionUncertain || _statusLoadFailed || _module is null ||
             PaymentPastDue || _status is not { BillingAvailable: true, IsActive: false } ||
             !_plans.Any(plan => string.Equals(plan.BillingInterval, billingInterval, StringComparison.Ordinal))) return;
         _operation = SubscriptionOperation.Checkout;
         _message = null;
-        try { await _module.InvokeVoidAsync("startCheckout", billingInterval); }
+        try { await _module.InvokeVoidAsync("startCheckout", billingInterval, trialDays); }
         catch (JSException)
         {
             if (!_disposed) SetMessage(L["FullWorth could not start secure checkout."], succeeded: false);
@@ -540,5 +557,6 @@
         public long UnitAmount { get; set; }
         [System.Text.Json.Serialization.JsonRequired]
         public string Currency { get; set; } = "USD";
+        public int TrialDays { get; set; }
     }
 }

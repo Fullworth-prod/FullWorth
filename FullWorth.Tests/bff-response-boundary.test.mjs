@@ -248,7 +248,9 @@ test("subscription redirects only after a valid JSON checkout or portal response
         return url === "/bff/antiforgery" ? json({ requestToken: "synthetic" })
             : json({ url: "https://checkout.stripe.com/synthetic" });
     };
-    await module.startCheckout("monthly");
+    await module.startCheckout("monthly", 7);
+    const checkout = f.calls.find(c => c.url === "/bff/subscription/checkout");
+    assert.deepEqual(JSON.parse(checkout.options.body), { billingInterval: "monthly", expectedTrialDays: 7 });
     await module.openBillingPortal();
     assert.equal(f.navigations.length, 2);
     assert.equal(f.calls.filter(c => c.url === "/bff/antiforgery").length, 1);

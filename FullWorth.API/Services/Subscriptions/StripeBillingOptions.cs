@@ -6,6 +6,10 @@ public sealed class StripeBillingOptions
 
     public bool Enabled { get; init; }
 
+    public const int FreeTrialDays = 7;
+
+    public bool FreeTrialEnabled { get; init; }
+
     public string SecretKey { get; init; } = string.Empty;
 
     public string WebhookSecret { get; init; } = string.Empty;
@@ -34,6 +38,7 @@ public sealed class StripeBillingOptions
         return new StripeBillingOptions
         {
             Enabled = section.GetValue<bool>(nameof(Enabled)),
+            FreeTrialEnabled = section.GetValue<bool>(nameof(FreeTrialEnabled)),
             SecretKey = section[nameof(SecretKey)]?.Trim() ?? string.Empty,
             WebhookSecret = section[nameof(WebhookSecret)]?.Trim() ?? string.Empty,
             MonthlyPriceId = section[nameof(MonthlyPriceId)]?.Trim() ?? string.Empty,

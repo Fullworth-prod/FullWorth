@@ -91,4 +91,12 @@
   <data name="FullWorth could not start secure checkout." xml:space="preserve"><value>FullWorth no pudo iniciar el proceso de pago seguro.</value></data>
   <data name="FullWorth could not open subscription management." xml:space="preserve"><value>FullWorth no pudo abrir la gestión de suscripciones.</value></data>
   <data name="Not applicable" xml:space="preserve"><value>No aplicable</value></data>
+  <data name="7-day free trial" xml:space="preserve"><value>Prueba gratuita de 7 días</value></data>
+  <data name="Trial ends" xml:space="preserve"><value>Fin de la prueba</value></data>
+  <data name="Your free trial is active." xml:space="preserve"><value>Tu prueba gratuita está activa.</value></data>
+  <data name="Your selected plan renews automatically at the end of the trial. Manage billing to cancel before then." xml:space="preserve"><value>Tu plan seleccionado se renueva automáticamente al finalizar la prueba. Gestiona la facturación para cancelar antes de esa fecha.</value></data>
+  <data name="Your free trial will end without renewing." xml:space="preserve"><value>Tu prueba gratuita terminará sin renovarse.</value></data>
+  <data name="7 days free, then {0} per {1} until canceled. Payment method required. Cancel before your trial ends to avoid a charge." xml:space="preserve"><value>7 días gratis, después {0} por {1} hasta cancelar. Se requiere un método de pago. Cancela antes de que termine la prueba para evitar un cargo.</value></data>
+  <data name="Start 7-day free trial" xml:space="preserve"><value>Iniciar prueba gratuita de 7 días</value></data>
+  <data name="Subscription access" xml:space="preserve"><value>Acceso por suscripción</value></data>
 </root>

@@ -10,7 +10,7 @@ export async function verifyAccountPageRecovery(page, outputDir) {
   const counts = new Map(), writes = [], failures = new Set(), malformed = new Set();
   let emailConfirmed = true;
   let displayName = "Synthetic profile", profileMode = "ok", statusMode = "ok", plansMode = "ok";
-  let providerStatus = null;
+  let providerStatus = null, trialDays = 0;
   let active = false, paid = false, billing = true, redeemMode = "lost", holdProfile, releaseProfile, holdCheckout, releaseCheckout;
   let releaseRead, holdRead = false;
   const security = () => ({ displayName, email: "synthetic-account@example.test", emailConfirmed,
@@ -68,8 +68,8 @@ export async function verifyAccountPageRecovery(page, outputDir) {
     if (endpoint === "/bff/subscription/plans")
       return route.fulfill(plansMode === "failed" ? { status: 503, json: {} }
         : { json: plansMode === "empty" ? [] : [
-          { billingInterval: "monthly", unitAmount: 900, currency: "USD" },
-          { billingInterval: "yearly", unitAmount: 9000, currency: "USD" }] });
+          { billingInterval: "monthly", unitAmount: 900, currency: "USD", trialDays },
+          { billingInterval: "yearly", unitAmount: 9000, currency: "USD", trialDays }] });
     throw new Error("Unexpected account fixture read: " + endpoint);
   };
   await page.route(pattern, handler);
@@ -394,6 +394,20 @@ export async function verifyAccountPageRecovery(page, outputDir) {
     await page.getByText("Checkout returned, but paid access is not confirmed yet. Refresh this page shortly.", { exact: true }).waitFor();
     assert.equal(writes.filter(w => w.endpoint.endsWith("/sync")).length, syncsBefore + 1);
     assert.equal(await page.locator(".subscription-toast.is-success").count(), 0);
+
+    // Trial offers must disclose the exact renewal and pass the displayed
+    // eligibility to the server, not assume a trial from a callback.
+    trialDays = 7;
+    await goto("/app/subscription");
+    await button("Start 7-day free trial").first().waitFor();
+    assert.equal(await button("Start 7-day free trial").count(), 2);
+    await page.getByText("7 days free, then $9.00 per month until canceled. Payment method required. Cancel before your trial ends to avoid a charge.", { exact: true }).waitFor();
+    await button("Start 7-day free trial").first().click();
+    await page.getByText("FullWorth could not start secure checkout.", { exact: true }).waitFor();
+    const trialCheckout = writes.filter(w => w.endpoint.endsWith("/checkout")).at(-1);
+    assert.equal(trialCheckout.body.expectedTrialDays, 7);
+    assert.equal(trialCheckout.body.billingInterval, "monthly");
+    trialDays = 0;
 
     // Reflow/translation captures of the actual failed-read surface.
     statusMode = "failed";

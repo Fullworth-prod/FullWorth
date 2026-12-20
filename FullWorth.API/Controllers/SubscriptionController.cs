@@ -106,13 +106,15 @@ public sealed class SubscriptionController(
         try
         {
             var plans = await billing.GetPlansAsync(cancellationToken);
+            var trialDays = await billing.GetTrialDaysAsync(user.Id, user.Email, cancellationToken);
 
             return Ok(
                 plans.Select(plan =>
                     new SubscriptionPlanResponse(
                         plan.BillingInterval,
                         plan.UnitAmount,
-                        plan.Currency)));
+                        plan.Currency,
+                        trialDays)));
         }
         catch (StripeBillingException)
         {
@@ -167,7 +169,8 @@ public sealed class SubscriptionController(
                 user.Id,
                 user.Email,
                 request.BillingInterval,
-                cancellationToken);
+                cancellationToken,
+                request.ExpectedTrialDays);
 
             return Ok(new SubscriptionRedirectResponse(url));
         }
@@ -424,14 +427,15 @@ public sealed class SubscriptionController(
         string Payload);
 }
 
-public sealed record SubscriptionCheckoutRequest(string BillingInterval);
+public sealed record SubscriptionCheckoutRequest(string BillingInterval, int? ExpectedTrialDays = null);
 
 public sealed record SubscriptionRedirectResponse(string Url);
 
 public sealed record SubscriptionPlanResponse(
     string BillingInterval,
     long UnitAmount,
-    string Currency);
+    string Currency,
+    int TrialDays = 0);
 
 public sealed record SubscriptionSyncResponse(bool Succeeded);
 

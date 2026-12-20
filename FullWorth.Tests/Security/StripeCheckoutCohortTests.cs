@@ -193,6 +193,90 @@ public sealed class StripeCheckoutCohortTests
         Assert.Equal("https://billing.stripe.com/p/session/test", redirect?.Url);
     }
 
+    [Theory]
+    [InlineData(true, "monthly", false, false, 7, true)]
+    [InlineData(true, "yearly", false, false, 7, true)]
+    [InlineData(false, "monthly", false, false, 0, true)]
+    [InlineData(true, "monthly", true, false, 0, true)]
+    [InlineData(true, "yearly", false, true, 0, true)]
+    [InlineData(true, "monthly", true, false, 7, false)]
+    [InlineData(true, "monthly", false, false, 0, false)]
+    public async Task TrialIsServerAuthoritativeAndOnlyOfferedToNewSubscribers(
+        bool enabled, string interval, bool existingSubscription, bool localHistory,
+        int expectedTrialDays, bool checkoutAllowed)
+    {
+        using var stripe = new TestStripe
+        {
+            SubscriptionStatus = existingSubscription ? "canceled" : null
+        };
+        await using var api = FullWorthApiFactory.WithStripeBilling();
+        await using var factory = api.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureAppConfiguration((_, config) =>
+                config.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["StripeBilling:CheckoutCohort"] = "All",
+                    ["StripeBilling:FreeTrialEnabled"] = enabled.ToString()
+                }));
+            builder.ConfigureTestServices(services => services.AddSingleton<IHttpClientFactory>(stripe));
+        });
+        using var client = factory.CreateClient(HttpsClientOptions());
+        var session = await TestUserAuthentication.RegisterAndLoginAsync(client);
+        TestUserAuthentication.Authorize(client, session);
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<FullWorthDbContext>();
+            var user = await db.Users.SingleAsync(candidate => candidate.Email == session.Email);
+            stripe.UserId = user.Id;
+            user.EmailConfirmed = true;
+            if (localHistory)
+            {
+                var now = DateTimeOffset.UtcNow;
+                db.SubscriptionEntitlements.Add(new SubscriptionEntitlementEntity
+                {
+                    UserId = user.Id,
+                    Source = SubscriptionEntitlementSource.Paid,
+                    StartsAtUtc = now.AddDays(-7),
+                    EndsAtUtc = now.AddDays(-1),
+                    IsRevoked = true
+                });
+            }
+            await db.SaveChangesAsync();
+        }
+
+        var eligibleDays = enabled && !existingSubscription && !localHistory ? 7 : 0;
+        var plans = await client.GetFromJsonAsync<SubscriptionPlanResponse[]>("/api/subscription/plans");
+        Assert.NotNull(plans);
+        Assert.Equal(2, plans.Length);
+        Assert.All(plans, plan => Assert.Equal(eligibleDays, plan.TrialDays));
+
+        using var response = await client.PostAsJsonAsync("/api/subscription/checkout",
+            new SubscriptionCheckoutRequest(interval, expectedTrialDays));
+        Assert.Equal(checkoutAllowed ? HttpStatusCode.OK : HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(checkoutAllowed ? 1 : 0, stripe.CheckoutRequests);
+        if (!checkoutAllowed)
+        {
+            Assert.Null(stripe.CheckoutForm);
+            return;
+        }
+
+        var form = Uri.UnescapeDataString(stripe.CheckoutForm!);
+        Assert.Contains($"line_items[0][price]=price_billwatch_{interval}_test", form);
+        if (eligibleDays == 7)
+        {
+            Assert.Contains("subscription_data[trial_period_days]=7", form);
+            Assert.Contains("payment_method_collection=always", form);
+            Assert.Contains("subscription_data[trial_settings][end_behavior][missing_payment_method]=cancel", form);
+            Assert.Equal($"fullworth-trial-checkout-v1-{stripe.UserId:D}", stripe.CheckoutIdempotencyKey);
+        }
+        else
+        {
+            Assert.DoesNotContain("trial_period_days", form);
+            Assert.DoesNotContain("payment_method_collection", form);
+        }
+    }
+
     private static WebApplicationFactoryClientOptions HttpsClientOptions() => new()
     {
         BaseAddress = new Uri("https://localhost"),
@@ -209,10 +293,12 @@ public sealed class StripeCheckoutCohortTests
         public string? SubscriptionStatus { get; init; }
         public int Requests { get; private set; }
         public int CheckoutRequests { get; private set; }
+        public string? CheckoutForm { get; private set; }
+        public string? CheckoutIdempotencyKey { get; private set; }
 
         public HttpClient CreateClient(string name) => _client;
 
-        protected override Task<HttpResponseMessage> SendAsync(
+        protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
@@ -221,6 +307,9 @@ public sealed class StripeCheckoutCohortTests
             if (path == "/v1/checkout/sessions")
             {
                 CheckoutRequests++;
+                CheckoutForm = await request.Content!.ReadAsStringAsync(cancellationToken);
+                CheckoutIdempotencyKey = request.Headers.TryGetValues("Idempotency-Key", out var keys)
+                    ? keys.Single() : null;
             }
 
             object payload = path switch
@@ -249,10 +338,10 @@ public sealed class StripeCheckoutCohortTests
                 _ => throw new InvalidOperationException($"Unexpected Stripe request for {path}")
             };
 
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = JsonContent.Create(payload)
-            });
+            };
         }
 
         protected override void Dispose(bool disposing)

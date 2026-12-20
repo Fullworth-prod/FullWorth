@@ -104,10 +104,10 @@ export async function getSubscriptionPlans() {
     }), "FullWorth could not load paid subscription plans.");
 }
 
-export async function startCheckout(billingInterval) {
+export async function startCheckout(billingInterval, expectedTrialDays = null) {
     const result = await postJson(
         "/bff/subscription/checkout",
-        { billingInterval },
+        { billingInterval, expectedTrialDays },
         "FullWorth could not start checkout.");
 
     if (!result || typeof result.url !== "string" || !result.url.startsWith("https://")) {

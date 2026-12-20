@@ -46,11 +46,65 @@ public sealed class StripeBillingService(
         return [monthly, yearly];
     }
 
+    public async Task<int> GetTrialDaysAsync(
+        Guid userId,
+        string? email,
+        CancellationToken cancellationToken)
+    {
+        if (!IsConfigured || !options.FreeTrialEnabled)
+        {
+            return 0;
+        }
+
+        var customerId = await FindCustomerIdAsync(userId, email, cancellationToken);
+        return await GetTrialDaysForCustomerAsync(userId, customerId, cancellationToken);
+    }
+
+    private async Task<int> GetTrialDaysForCustomerAsync(
+        Guid userId,
+        string? customerId,
+        CancellationToken cancellationToken)
+    {
+        if (!options.FreeTrialEnabled ||
+            await dbContext.SubscriptionEntitlements.AsNoTracking().AnyAsync(
+                entitlement => entitlement.UserId == userId &&
+                    entitlement.Source == SubscriptionEntitlementSource.Paid,
+                cancellationToken))
+        {
+            return 0;
+        }
+
+        if (string.IsNullOrWhiteSpace(customerId))
+        {
+            return StripeBillingOptions.FreeTrialDays;
+        }
+
+        // Any previous provider subscription, including a canceled trial or a
+        // retired price, makes this customer ineligible. No unbounded history
+        // scan or current-plan-only filter can hide a prior subscription.
+        using var history = await SendAsync(
+            HttpMethod.Get,
+            $"subscriptions?customer={Uri.EscapeDataString(customerId)}&status=all&limit=1",
+            content: null,
+            cancellationToken);
+
+        if (!history.RootElement.TryGetProperty("data", out var data) ||
+            data.ValueKind != JsonValueKind.Array)
+        {
+            throw new StripeBillingException("FullWorth could not confirm free trial eligibility.");
+        }
+
+        return data.GetArrayLength() == 0 && GetBoolean(history.RootElement, "has_more") != true
+            ? StripeBillingOptions.FreeTrialDays
+            : 0;
+    }
+
     public async Task<string> CreateCheckoutUrlAsync(
         Guid userId,
         string email,
         string billingInterval,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? expectedTrialDays = null)
     {
         EnsureConfigured();
 
@@ -88,6 +142,13 @@ public sealed class StripeBillingService(
                 "An active paid subscription already exists for this account.");
         }
 
+        var trialDays = await GetTrialDaysForCustomerAsync(userId, customerId, cancellationToken);
+        if (expectedTrialDays is not null && expectedTrialDays != trialDays)
+        {
+            throw new StripeBillingException(
+                "Free trial eligibility changed. Refresh your plan before starting checkout.");
+        }
+
         var successUrl =
             $"{options.PublicWebBaseUrl}/app/subscription?checkout=success&session_id={{CHECKOUT_SESSION_ID}}";
 
@@ -107,11 +168,22 @@ public sealed class StripeBillingService(
             [$"subscription_data[metadata][{UserMetadataKey}]"] = userId.ToString("D")
         };
 
+        if (trialDays > 0)
+        {
+            form["subscription_data[trial_period_days]"] =
+                trialDays.ToString(CultureInfo.InvariantCulture);
+            form["payment_method_collection"] = "always";
+            form["subscription_data[trial_settings][end_behavior][missing_payment_method]"] = "cancel";
+        }
+
         using var document = await SendFormAsync(
             HttpMethod.Post,
             "checkout/sessions",
             form,
-            cancellationToken);
+            cancellationToken,
+            // Reuse one provider session across concurrent trial requests for
+            // this account (including attempts with different billing intervals).
+            trialDays > 0 ? $"fullworth-trial-checkout-v1-{userId:D}" : null);
 
         var url = GetString(document.RootElement, "url");
 
@@ -584,7 +656,8 @@ public sealed class StripeBillingService(
             HttpMethod.Post,
             "customers",
             form,
-            cancellationToken);
+            cancellationToken,
+            options.FreeTrialEnabled ? $"fullworth-trial-customer-v1-{userId:D}" : null);
 
         var customerId = GetString(document.RootElement, "id");
 
@@ -743,6 +816,14 @@ public sealed class StripeBillingService(
             }
         }
 
+        // A trial must end at Stripe's trial_end, not a possibly longer
+        // subscription item billing period. Missing trial evidence fails closed.
+        if (isFullWorthPlan && string.Equals(status, "trialing", StringComparison.OrdinalIgnoreCase))
+        {
+            currentPeriodStart = FromUnixSeconds(GetInt64(subscription, "trial_start")) ?? currentPeriodStart;
+            currentPeriodEnd = FromUnixSeconds(GetInt64(subscription, "trial_end"));
+        }
+
         // Stripe's portal can report a cancellation as a timestamp matching the item's period end.
         var cancelAt = FromUnixSeconds(GetInt64(subscription, "cancel_at"));
         var cancelAtPeriodEnd = GetBoolean(subscription, "cancel_at_period_end") == true ||
@@ -866,7 +947,8 @@ public sealed class StripeBillingService(
         HttpMethod method,
         string relativePath,
         IReadOnlyDictionary<string, string> form,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? idempotencyKey = null)
     {
         using var content = new FormUrlEncodedContent(form);
 
@@ -874,14 +956,16 @@ public sealed class StripeBillingService(
             method,
             relativePath,
             content,
-            cancellationToken);
+            cancellationToken,
+            idempotencyKey);
     }
 
     private async Task<JsonDocument> SendAsync(
         HttpMethod method,
         string relativePath,
         HttpContent? content,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? idempotencyKey = null)
     {
         EnsureConfigured();
 
@@ -896,6 +980,11 @@ public sealed class StripeBillingService(
             new MediaTypeWithQualityHeaderValue("application/json"));
 
         request.Content = content;
+
+        if (idempotencyKey is not null)
+        {
+            request.Headers.Add("Idempotency-Key", idempotencyKey);
+        }
 
         HttpResponseMessage response;
 

@@ -195,6 +195,39 @@ public sealed class StripeSubscriptionItemPeriodTests
         Assert.False(recovered.IsRevoked);
     }
 
+    [Theory]
+    [InlineData(7, true)]
+    [InlineData(7, false)]
+    [InlineData(-1, true)]
+    [InlineData(null, true)]
+    public async Task TrialAccessUsesProviderTrialEndRatherThanLongerBillingPeriod(
+        int? trialEndOffsetDays, bool webhook)
+    {
+        var start = Now.AddDays(-1);
+        var subscription = Subscription([Item(MonthlyPrice, start, Now.AddDays(30))]);
+        subscription["status"] = "trialing";
+        subscription["trial_start"] = start.ToUnixTimeSeconds();
+        if (trialEndOffsetDays is { } offset)
+            subscription["trial_end"] = Now.AddDays(offset).ToUnixTimeSeconds();
+
+        using var fixture = await CreateAsync(subscription);
+        var state = await fixture.Billing.GetCurrentSubscriptionAsync(
+            fixture.UserId, null, CancellationToken.None);
+        Assert.NotNull(state);
+        DateTimeOffset? expectedEnd = trialEndOffsetDays is { } days ? Now.AddDays(days) : null;
+        Assert.Equal(expectedEnd, state.CurrentPeriodEndUtc);
+        Assert.Equal(trialEndOffsetDays > 0, state.IsEntitled(Now));
+
+        await ReconcileAsync(fixture, webhook);
+        var entitlement = await fixture.Db.SubscriptionEntitlements.SingleAsync();
+        Assert.Equal(!(trialEndOffsetDays > 0), entitlement.IsRevoked);
+        if (trialEndOffsetDays > 0)
+        {
+            Assert.Equal(expectedEnd, entitlement.EndsAtUtc);
+            Assert.False(state.IsEntitled(expectedEnd!.Value));
+        }
+    }
+
     private static Dictionary<string, object> Item(
         string price, DateTimeOffset? start = null, DateTimeOffset? end = null)
     {

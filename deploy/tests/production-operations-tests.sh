@@ -247,6 +247,24 @@ grep -qx \
 "$root_dir/deploy/validate-production-env.sh" \
     "$valid_env" >/dev/null
 
+trial_env="$temp_dir/trial.env"
+write_valid_env "$trial_env"
+sed -i \
+    -e 's/^BILLWATCH_STRIPE_ENABLED=false$/BILLWATCH_STRIPE_ENABLED=true/' \
+    -e 's/^BILLWATCH_STRIPE_FREE_TRIAL_ENABLED=false$/BILLWATCH_STRIPE_FREE_TRIAL_ENABLED=true/' \
+    -e 's/^STRIPE_SECRET_KEY=.*/STRIPE_SECRET_KEY=rk_test_fullworthtest/' \
+    -e 's/^STRIPE_WEBHOOK_SECRET=.*/STRIPE_WEBHOOK_SECRET=whsec_fullworthtest/' \
+    -e 's/^STRIPE_MONTHLY_PRICE_ID=.*/STRIPE_MONTHLY_PRICE_ID=price_monthlytest/' \
+    -e 's/^STRIPE_YEARLY_PRICE_ID=.*/STRIPE_YEARLY_PRICE_ID=price_yearlytest/' \
+    "$trial_env"
+expect_failure "$root_dir/deploy/validate-production-env.sh" "$trial_env"
+sed -i 's/^STRIPE_FREE_TRIAL_PAYMENT_METHOD_CONFIGURATION_ID=.*/STRIPE_FREE_TRIAL_PAYMENT_METHOD_CONFIGURATION_ID=price_invalid/' "$trial_env"
+expect_failure "$root_dir/deploy/validate-production-env.sh" "$trial_env"
+sed -i 's/^STRIPE_FREE_TRIAL_PAYMENT_METHOD_CONFIGURATION_ID=.*/STRIPE_FREE_TRIAL_PAYMENT_METHOD_CONFIGURATION_ID=pmc_trialtest/' "$trial_env"
+"$root_dir/deploy/validate-production-env.sh" "$trial_env" >/dev/null
+grep -Fq 'StripeBilling__FreeTrialPaymentMethodConfigurationId: ${STRIPE_FREE_TRIAL_PAYMENT_METHOD_CONFIGURATION_ID:-}' "$root_dir/compose.production.yml" ||
+    fail "trial payment method configuration is not mapped into the API container."
+
 retention_env="$temp_dir/retention.env"
 write_valid_env "$retention_env"
 sed -i \

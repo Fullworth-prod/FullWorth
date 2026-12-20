@@ -194,20 +194,27 @@ public sealed class StripeCheckoutCohortTests
     }
 
     [Theory]
-    [InlineData(true, "monthly", false, false, 7, true)]
-    [InlineData(true, "yearly", false, false, 7, true)]
-    [InlineData(false, "monthly", false, false, 0, true)]
-    [InlineData(true, "monthly", true, false, 0, true)]
-    [InlineData(true, "yearly", false, true, 0, true)]
-    [InlineData(true, "monthly", true, false, 7, false)]
-    [InlineData(true, "monthly", false, false, 0, false)]
+    [InlineData(true, "monthly", false, false, 7, true, "card_only")]
+    [InlineData(true, "yearly", false, false, 7, true, "card_only")]
+    [InlineData(false, "monthly", false, false, 0, true, "card_only")]
+    [InlineData(true, "monthly", true, false, 0, true, "card_only")]
+    [InlineData(true, "yearly", false, true, 0, true, "card_only")]
+    [InlineData(true, "monthly", true, false, 7, false, "card_only")]
+    [InlineData(true, "monthly", false, false, 0, false, "card_only")]
+    [InlineData(true, "monthly", false, false, 7, false, "bank_enabled")]
+    [InlineData(true, "yearly", false, false, 7, false, "card_off")]
+    [InlineData(true, "monthly", false, false, 7, false, "inactive")]
+    [InlineData(true, "monthly", false, false, 7, false, "wrong_id")]
+    [InlineData(true, "monthly", false, false, 7, false, "missing")]
+    [InlineData(true, "yearly", true, false, 0, true, "missing")]
     public async Task TrialIsServerAuthoritativeAndOnlyOfferedToNewSubscribers(
         bool enabled, string interval, bool existingSubscription, bool localHistory,
-        int expectedTrialDays, bool checkoutAllowed)
+        int expectedTrialDays, bool checkoutAllowed, string configurationState)
     {
         using var stripe = new TestStripe
         {
-            SubscriptionStatus = existingSubscription ? "canceled" : null
+            SubscriptionStatus = existingSubscription ? "canceled" : null,
+            TrialConfigurationState = configurationState
         };
         await using var api = FullWorthApiFactory.WithStripeBilling();
         await using var factory = api.WithWebHostBuilder(builder =>
@@ -216,7 +223,8 @@ public sealed class StripeCheckoutCohortTests
                 config.AddInMemoryCollection(new Dictionary<string, string?>
                 {
                     ["StripeBilling:CheckoutCohort"] = "All",
-                    ["StripeBilling:FreeTrialEnabled"] = enabled.ToString()
+                    ["StripeBilling:FreeTrialEnabled"] = enabled.ToString(),
+                    ["StripeBilling:FreeTrialPaymentMethodConfigurationId"] = configurationState == "missing" ? "" : "pmc_trialtest"
                 }));
             builder.ConfigureTestServices(services => services.AddSingleton<IHttpClientFactory>(stripe));
         });
@@ -246,10 +254,18 @@ public sealed class StripeCheckoutCohortTests
         }
 
         var eligibleDays = enabled && !existingSubscription && !localHistory ? 7 : 0;
-        var plans = await client.GetFromJsonAsync<SubscriptionPlanResponse[]>("/api/subscription/plans");
-        Assert.NotNull(plans);
-        Assert.Equal(2, plans.Length);
-        Assert.All(plans, plan => Assert.Equal(eligibleDays, plan.TrialDays));
+        if (eligibleDays == 7 && configurationState != "card_only")
+        {
+            using var unavailablePlans = await client.GetAsync("/api/subscription/plans");
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailablePlans.StatusCode);
+        }
+        else
+        {
+            var plans = await client.GetFromJsonAsync<SubscriptionPlanResponse[]>("/api/subscription/plans");
+            Assert.NotNull(plans);
+            Assert.Equal(2, plans.Length);
+            Assert.All(plans, plan => Assert.Equal(eligibleDays, plan.TrialDays));
+        }
 
         using var response = await client.PostAsJsonAsync("/api/subscription/checkout",
             new SubscriptionCheckoutRequest(interval, expectedTrialDays));
@@ -267,6 +283,7 @@ public sealed class StripeCheckoutCohortTests
         {
             Assert.Contains("subscription_data[trial_period_days]=7", form);
             Assert.Contains("payment_method_collection=always", form);
+            Assert.Contains("payment_method_configuration=pmc_trialtest", form);
             Assert.Contains("subscription_data[trial_settings][end_behavior][missing_payment_method]=cancel", form);
             Assert.Equal($"fullworth-trial-checkout-v1-{stripe.UserId:D}", stripe.CheckoutIdempotencyKey);
         }
@@ -274,6 +291,7 @@ public sealed class StripeCheckoutCohortTests
         {
             Assert.DoesNotContain("trial_period_days", form);
             Assert.DoesNotContain("payment_method_collection", form);
+            Assert.DoesNotContain("payment_method_configuration", form);
         }
     }
 
@@ -291,6 +309,7 @@ public sealed class StripeCheckoutCohortTests
 
         public Guid UserId { get; set; }
         public string? SubscriptionStatus { get; init; }
+        public string TrialConfigurationState { get; init; } = "card_only";
         public int Requests { get; private set; }
         public int CheckoutRequests { get; private set; }
         public string? CheckoutForm { get; private set; }
@@ -333,6 +352,14 @@ public sealed class StripeCheckoutCohortTests
                     }
                 },
                 "/v1/subscriptions" => new { data = Array.Empty<object>() },
+                "/v1/payment_method_configurations/pmc_trialtest" => new
+                {
+                    id = TrialConfigurationState == "wrong_id" ? "pmc_other" : "pmc_trialtest",
+                    @object = "payment_method_configuration",
+                    active = TrialConfigurationState != "inactive",
+                    card = new { available = true, display_preference = new { value = TrialConfigurationState == "card_off" ? "off" : "on" } },
+                    us_bank_account = new { available = true, display_preference = new { value = TrialConfigurationState == "bank_enabled" ? "on" : "off" } }
+                },
                 "/v1/checkout/sessions" => new { url = "https://checkout.stripe.com/c/pay/test" },
                 "/v1/billing_portal/sessions" => new { url = "https://billing.stripe.com/p/session/test" },
                 _ => throw new InvalidOperationException($"Unexpected Stripe request for {path}")

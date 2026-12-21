@@ -76,6 +76,7 @@ public sealed class StripeBillingService(
 
         if (string.IsNullOrWhiteSpace(customerId))
         {
+            await RequireCardOnlyTrialConfigurationAsync(cancellationToken);
             return StripeBillingOptions.FreeTrialDays;
         }
 
@@ -94,9 +95,62 @@ public sealed class StripeBillingService(
             throw new StripeBillingException("FullWorth could not confirm free trial eligibility.");
         }
 
-        return data.GetArrayLength() == 0 && GetBoolean(history.RootElement, "has_more") != true
-            ? StripeBillingOptions.FreeTrialDays
-            : 0;
+        if (data.GetArrayLength() != 0 || GetBoolean(history.RootElement, "has_more") == true)
+        {
+            return 0;
+        }
+
+        await RequireCardOnlyTrialConfigurationAsync(cancellationToken);
+        return StripeBillingOptions.FreeTrialDays;
+    }
+
+    private async Task RequireCardOnlyTrialConfigurationAsync(CancellationToken cancellationToken)
+    {
+        const string error = "The seven-day trial is temporarily unavailable because card-only checkout is not configured.";
+        var configurationId = options.FreeTrialPaymentMethodConfigurationId;
+        if (!configurationId.StartsWith("pmc_", StringComparison.Ordinal) ||
+            configurationId.Length <= 4 ||
+            !configurationId.Skip(4).All(char.IsAsciiLetterOrDigit))
+        {
+            throw new StripeBillingException(error);
+        }
+
+        using var document = await SendAsync(
+            HttpMethod.Get,
+            $"payment_method_configurations/{Uri.EscapeDataString(configurationId)}",
+            content: null,
+            cancellationToken);
+
+        var configuration = document.RootElement;
+        if (configuration.ValueKind != JsonValueKind.Object ||
+            GetString(configuration, "id") != configurationId ||
+            GetString(configuration, "object") != "payment_method_configuration" ||
+            GetBoolean(configuration, "active") != true ||
+            !configuration.TryGetProperty("card", out var card) ||
+            card.ValueKind != JsonValueKind.Object ||
+            GetBoolean(card, "available") != true ||
+            !card.TryGetProperty("display_preference", out var cardPreference) ||
+            cardPreference.ValueKind != JsonValueKind.Object ||
+            GetString(cardPreference, "value") != "on")
+        {
+            throw new StripeBillingException(error);
+        }
+
+        // Inspect the provider's full configuration, not a stale hardcoded list
+        // of payment methods. All other payment preferences must be off.
+        foreach (var property in configuration.EnumerateObject())
+        {
+            if (property.NameEquals("card") || property.Value.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            if (property.Value.TryGetProperty("display_preference", out var preference) &&
+                (preference.ValueKind != JsonValueKind.Object || GetString(preference, "value") != "off"))
+            {
+                throw new StripeBillingException(error);
+            }
+        }
     }
 
     public async Task<string> CreateCheckoutUrlAsync(
@@ -173,6 +227,7 @@ public sealed class StripeBillingService(
             form["subscription_data[trial_period_days]"] =
                 trialDays.ToString(CultureInfo.InvariantCulture);
             form["payment_method_collection"] = "always";
+            form["payment_method_configuration"] = options.FreeTrialPaymentMethodConfigurationId;
             form["subscription_data[trial_settings][end_behavior][missing_payment_method]"] = "cancel";
         }
 

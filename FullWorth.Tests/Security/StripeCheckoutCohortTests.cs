@@ -338,8 +338,8 @@ public sealed class StripeCheckoutCohortTests
 
             object payload = path switch
             {
-                "/v1/prices/price_billwatch_monthly_test" => Price("monthly", "month", 799),
-                "/v1/prices/price_billwatch_yearly_test" => Price("yearly", "year", 5999),
+                "/v1/prices/price_billwatch_monthly_test" => Price("monthly", "month", 999),
+                "/v1/prices/price_billwatch_yearly_test" => Price("yearly", "year", 9999),
                 "/v1/customers/search" => new
                 {
                     data = new[] { new { id = "cus_test", metadata = new { billwatch_user_id = UserId } } }
@@ -393,7 +393,9 @@ public sealed class StripeCheckoutCohortTests
             active = true,
             unit_amount = amount,
             currency = "usd",
-            recurring = new { interval, interval_count = 1 }
+            type = "recurring",
+            billing_scheme = "per_unit",
+            recurring = new { interval, interval_count = 1, usage_type = "licensed" }
         };
     }
 }

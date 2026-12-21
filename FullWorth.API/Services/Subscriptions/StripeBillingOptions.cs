@@ -7,6 +7,8 @@ public sealed class StripeBillingOptions
     public bool Enabled { get; init; }
 
     public const int FreeTrialDays = 7;
+    public const int MonthlyPriceUsdCents = 999;
+    public const int YearlyPriceUsdCents = 9999;
 
     public bool FreeTrialEnabled { get; init; }
 

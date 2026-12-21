@@ -205,7 +205,7 @@
 
                             @if (plan.TrialDays == 7)
                             {
-                                <p class="subscription-notice">@L["7 days free, then {0} per {1} until canceled. Payment method required. Cancel before your trial ends to avoid a charge.", FormatMoney(plan.UnitAmount, plan.Currency), isYearly ? L["year"] : L["month"]]</p>
+                                <p class="subscription-notice">@L["7 days free, then automatically renews at {0} per {1} until canceled. Payment card required. Cancel before your trial ends to avoid a renewal charge.", FormatMoney(plan.UnitAmount, plan.Currency), isYearly ? L["year"] : L["month"]]</p>
                             }
 
                             <div class="subscription-feature-list">

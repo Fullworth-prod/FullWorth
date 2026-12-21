@@ -79,7 +79,8 @@ public sealed class StripeHostedDestinationTests
                 "/v1/prices/price_month" => new
                 {
                     id = "price_month", active = true, currency = "usd", unit_amount = 999,
-                    recurring = new { interval = "month", interval_count = 1 }
+                    type = "recurring", billing_scheme = "per_unit",
+                    recurring = new { interval = "month", interval_count = 1, usage_type = "licensed" }
                 },
                 "/v1/customers/search" => new
                 {

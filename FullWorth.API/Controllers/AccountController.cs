@@ -210,7 +210,10 @@ public sealed class AccountController : ControllerBase
         // Verify billing before any bank revocation, file quarantine or data
         // deletion. A renewable subscription or open checkout must not be
         // orphaned by erasing the identity that can manage it.
-        var billingSafety = await _billingDeletionSafetyGateway.CheckAsync(userId, user.Email, cancellationToken);
+        await using var billingLease = await _billingDeletionSafetyGateway.TryAcquireAccountLeaseAsync(userId, cancellationToken);
+        var billingSafety = billingLease is null
+            ? AccountBillingDeletionSafety.Unverified
+            : await _billingDeletionSafetyGateway.CheckAsync(userId, user.Email, cancellationToken);
         if (billingSafety == AccountBillingDeletionSafety.BillingUnresolved)
         {
             return Conflict(new

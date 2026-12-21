@@ -94,6 +94,26 @@ public sealed class AccountStripeBillingDeletionGatewayTests
         Assert.NotEmpty(stripe.Requests);
     }
 
+    [Fact]
+    public async Task UnboundReservationPreventsDeletionEvenWhenProviderSearchIsEmptyOrCredentialRemoved()
+    {
+        var owner = Guid.NewGuid();
+        await using var db = new FullWorthDbContext(new DbContextOptionsBuilder<FullWorthDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString("N")).Options);
+        var store = new StripeCheckoutAttemptStore(db, TimeProvider.System);
+        await store.ReserveAsync(owner, "cus_test", false, "price_monthly", "monthly", 7, new string('a', 64));
+        using var stripe = new Provider(owner, "missing_history_customer");
+        var gateway = new AccountStripeBillingDeletionGateway(db, stripe, Configuration(true, "sk_test_fixture"));
+        await using var lease = await gateway.TryAcquireAccountLeaseAsync(owner);
+        Assert.NotNull(lease);
+        Assert.Null(await StripeAccountOperationLease.TryAcquireAsync(db, owner));
+        Assert.Equal(AccountBillingDeletionSafety.BillingUnresolved, await gateway.CheckAsync(owner, null));
+        var noCredential = new AccountStripeBillingDeletionGateway(db, stripe, Configuration(false, ""));
+        Assert.Equal(AccountBillingDeletionSafety.Unverified, await noCredential.CheckAsync(owner, null));
+        Assert.Empty(stripe.Requests);
+        Assert.NotNull(await store.ReadAsync(owner));
+    }
+
     private static IConfiguration Configuration(bool enabled, string key) => new ConfigurationBuilder()
         .AddInMemoryCollection(new Dictionary<string, string?>
         {

@@ -18,6 +18,19 @@ public sealed class AccountStripeBillingDeletionGateway(
     private const string UserMetadataKey = "billwatch_user_id";
     private const int MaximumPages = 100;
 
+    public async Task<IAsyncDisposable?> TryAcquireAccountLeaseAsync(
+        Guid userId, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await StripeAccountOperationLease.TryAcquireAsync(dbContext, userId, cancellationToken);
+        }
+        catch (Exception exception) when (exception is StripeBillingException or Npgsql.NpgsqlException or TimeoutException)
+        {
+            return null;
+        }
+    }
+
     public async Task<AccountBillingDeletionSafety> CheckAsync(
         Guid userId, string? email, CancellationToken cancellationToken = default)
     {
@@ -26,11 +39,14 @@ public sealed class AccountStripeBillingDeletionGateway(
             entitlement => entitlement.UserId == userId && entitlement.Source == SubscriptionEntitlementSource.Paid,
             cancellationToken);
 
+        var reservation = await new StripeCheckoutAttemptStore(dbContext, TimeProvider.System)
+            .ReadAsync(userId, cancellationToken);
+
         // A never-configured beta environment without a paid history has no
         // Stripe profile to check. Disabling checkout must not hide billing
         // history or an existing credential capable of reading it.
         if (string.IsNullOrWhiteSpace(options.SecretKey))
-            return options.Enabled || hasPaidHistory ? AccountBillingDeletionSafety.Unverified : AccountBillingDeletionSafety.Clear;
+            return options.Enabled || hasPaidHistory || reservation is not null ? AccountBillingDeletionSafety.Unverified : AccountBillingDeletionSafety.Clear;
 
         var mode = options.SecretKey.StartsWith("sk_test_", StringComparison.Ordinal) ||
                    options.SecretKey.StartsWith("rk_test_", StringComparison.Ordinal) ? false :
@@ -44,6 +60,68 @@ public sealed class AccountStripeBillingDeletionGateway(
         try
         {
             var customerIds = new HashSet<string>(StringComparer.Ordinal);
+            if (reservation is not null)
+            {
+                if (reservation.LiveMode != live)
+                    return AccountBillingDeletionSafety.Unverified;
+                customerIds.Add(reservation.CustomerId);
+
+                // An unbound durable reservation could mean a provider POST
+                // was accepted but the response was lost. Before its fixed
+                // expiry + skew buffer, an empty list cannot establish safety.
+                if (reservation.SessionId is null &&
+                    DateTimeOffset.UtcNow < reservation.ExpiresAtUtc.AddMinutes(5))
+                    return AccountBillingDeletionSafety.BillingUnresolved;
+
+                if (reservation.SessionId is null)
+                {
+                    var protocol = new StripeCheckoutSessionProtocol(
+                        (path, token) => ReadAsync(client, options.SecretKey, path, token),
+                        TimeProvider.System);
+                    var recovery = await protocol.InspectAsync(userId, reservation.CustomerId, live, reservation, cancellationToken);
+                    if (recovery.OpenSession is not null || !recovery.CanReplace)
+                        return AccountBillingDeletionSafety.BillingUnresolved;
+                }
+
+                // For a bound session, verify its exact provider status even
+                // if an eventually consistent list omits it.
+                if (reservation.SessionId is { } sessionId)
+                {
+                    using var exactSession = await ReadAsync(client, options.SecretKey,
+                        $"checkout/sessions/{Uri.EscapeDataString(sessionId)}", cancellationToken);
+                    var session = exactSession.RootElement;
+                    RequireCustomerObject(session, reservation.CustomerId, live, "checkout.session");
+                    if (String(session, "id") != sessionId ||
+                        !session.TryGetProperty("metadata", out var metadata) ||
+                        String(metadata, UserMetadataKey) != userId.ToString("D") ||
+                        String(metadata, "fullworth_checkout_attempt_id") != reservation.AttemptId.ToString("D") ||
+                        String(metadata, "fullworth_checkout_terms") != reservation.TermsFingerprint ||
+                        Integer(session, "expires_at") != reservation.ExpiresAtUtc.ToUnixTimeSeconds())
+                        return AccountBillingDeletionSafety.Unverified;
+                    if (String(session, "status") == "open")
+                        return AccountBillingDeletionSafety.BillingUnresolved;
+                    if (String(session, "status") is not ("complete" or "expired"))
+                        return AccountBillingDeletionSafety.Unverified;
+                    // A completed subscription with unsettled payment must not
+                    // be orphaned by a missing completed-list result.
+                    if (String(session, "status") == "complete")
+                    {
+                        if (String(session, "payment_status") is not ("paid" or "no_payment_required") ||
+                            String(session, "subscription") is not { } subscriptionId ||
+                            !subscriptionId.StartsWith("sub_", StringComparison.Ordinal))
+                            return AccountBillingDeletionSafety.BillingUnresolved;
+                        using var exactSubscription = await ReadAsync(client, options.SecretKey,
+                            $"subscriptions/{Uri.EscapeDataString(subscriptionId)}?expand%5B%5D=latest_invoice", cancellationToken);
+                        var subscription = exactSubscription.RootElement;
+                        RequireCustomerObject(subscription, reservation.CustomerId, live, "subscription");
+                        if (String(subscription, "id") != subscriptionId)
+                            return AccountBillingDeletionSafety.Unverified;
+                        if (String(subscription, "status") is not ("canceled" or "incomplete_expired") &&
+                            !IsSettledAndEnding(subscription, reservation.CustomerId, live))
+                            return AccountBillingDeletionSafety.BillingUnresolved;
+                    }
+                }
+            }
             var query = Uri.EscapeDataString($"metadata['{UserMetadataKey}']:'{userId:D}'");
             using (var search = await ReadAsync(client, options.SecretKey,
                        $"customers/search?query={query}&limit=100", cancellationToken))

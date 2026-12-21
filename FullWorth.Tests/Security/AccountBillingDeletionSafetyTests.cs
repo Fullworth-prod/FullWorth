@@ -13,12 +13,13 @@ namespace FullWorth.Tests.Security;
 public sealed class AccountBillingDeletionSafetyTests
 {
     [Theory]
-    [InlineData(AccountBillingDeletionSafety.BillingUnresolved, HttpStatusCode.Conflict, "billing is unresolved")]
-    [InlineData(AccountBillingDeletionSafety.Unverified, HttpStatusCode.ServiceUnavailable, "could not verify billing safety")]
+    [InlineData(AccountBillingDeletionSafety.BillingUnresolved, HttpStatusCode.Conflict, "billing is unresolved", false)]
+    [InlineData(AccountBillingDeletionSafety.Unverified, HttpStatusCode.ServiceUnavailable, "could not verify billing safety", false)]
+    [InlineData(AccountBillingDeletionSafety.Clear, HttpStatusCode.ServiceUnavailable, "could not verify billing safety", true)]
     public async Task BillingGuardRunsBeforeAnyBankRevocationOrIdentityDeletion(
-        AccountBillingDeletionSafety safety, HttpStatusCode expected, string message)
+        AccountBillingDeletionSafety safety, HttpStatusCode expected, string message, bool busy)
     {
-        var billing = new BillingGuard(safety);
+        var billing = new BillingGuard(safety, busy);
         var bank = new BankGuard();
         await using var api = new FullWorthApiFactory();
         await using var factory = api.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
@@ -38,16 +39,22 @@ public sealed class AccountBillingDeletionSafetyTests
         using var response = await client.SendAsync(request);
         Assert.Equal(expected, response.StatusCode);
         Assert.Contains(message, await response.Content.ReadAsStringAsync());
-        Assert.Equal(1, billing.Calls);
+        Assert.Equal(busy ? 0 : 1, billing.Calls);
         Assert.Equal(0, bank.Calls);
         await using var scope = factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<FullWorthDbContext>();
         Assert.True(await db.Users.AnyAsync(user => user.Email == session.Email));
     }
 
-    private sealed class BillingGuard(AccountBillingDeletionSafety result) : IAccountBillingDeletionSafetyGateway
+    private sealed class BillingGuard(AccountBillingDeletionSafety result, bool busy) : IAccountBillingDeletionSafetyGateway
     {
         public int Calls { get; private set; }
+        public Task<IAsyncDisposable?> TryAcquireAccountLeaseAsync(Guid userId, CancellationToken cancellationToken = default)
+            => Task.FromResult<IAsyncDisposable?>(busy ? null : new FixtureLease());
+        private sealed class FixtureLease : IAsyncDisposable
+        {
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
         public Task<AccountBillingDeletionSafety> CheckAsync(Guid userId, string? email, CancellationToken cancellationToken = default)
         { Calls++; return Task.FromResult(result); }
     }

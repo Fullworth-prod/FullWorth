@@ -1,3 +1,5 @@
+using FullWorth.API.Data.Entities;
+using FullWorth.Tests.Infrastructure;
 using System.Net;
 using System.Net.Http.Json;
 using FullWorth.API.Data;
@@ -44,6 +46,8 @@ public sealed class StripeHostedDestinationTests
         var userId = Guid.NewGuid();
         using var db = new FullWorthDbContext(new DbContextOptionsBuilder<FullWorthDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString("N")).Options);
+        db.Users.Add(new ApplicationUser { Id = userId, UserName = userId.ToString("N") });
+        await db.SaveChangesAsync();
         using var client = new HttpClient(new ProviderHandler(userId, destination));
         var service = new StripeBillingService(client, new StripeBillingOptions
         {
@@ -75,6 +79,8 @@ public sealed class StripeHostedDestinationTests
         var userId = Guid.NewGuid();
         using var db = new FullWorthDbContext(new DbContextOptionsBuilder<FullWorthDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString("N")).Options);
+        db.Users.Add(new ApplicationUser { Id = userId, UserName = userId.ToString("N") });
+        await db.SaveChangesAsync();
         using var handler = new ProviderHandler(userId, "https://checkout.stripe.com/c/pay/synthetic", newCustomer: true);
         using var client = new HttpClient(handler, disposeHandler: false);
         var service = new StripeBillingService(client, new StripeBillingOptions
@@ -102,7 +108,7 @@ public sealed class StripeHostedDestinationTests
         public string? CustomerIdempotencyKey { get; private set; }
         public string? SubscriptionQuery { get; private set; }
 
-        protected override Task<HttpResponseMessage> SendAsync(
+        protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
             if (request.RequestUri!.AbsolutePath == "/v1/customers/search") SearchRequests++;
@@ -123,19 +129,24 @@ public sealed class StripeHostedDestinationTests
                     type = "recurring", billing_scheme = "per_unit",
                     recurring = new { interval = "month", interval_count = 1, usage_type = "licensed" }
                 },
-                "/v1/customers/search" when newCustomer => new { data = Array.Empty<object>() },
-                "/v1/customers" when request.Method == HttpMethod.Get => new { data = Array.Empty<object>() },
-                "/v1/customers" when request.Method == HttpMethod.Post => new { id = "cus_new" },
+                "/v1/customers/search" when newCustomer => new { @object = "search_result", has_more = false, data = Array.Empty<object>() },
+                "/v1/customers" when request.Method == HttpMethod.Get => StripeCheckoutFixturePayload.EmptyList(),
+                "/v1/customers" when request.Method == HttpMethod.Post => StripeCheckoutFixturePayload.Customer("cus_new", userId),
                 "/v1/customers/search" => new
                 {
-                    data = new[] { new { id = "cus_test", metadata = new { billwatch_user_id = userId } } }
+                    @object = "search_result", has_more = false,
+                    data = new[] { StripeCheckoutFixturePayload.Customer("cus_test", userId) }
                 },
+                "/v1/customers/cus_new" => StripeCheckoutFixturePayload.Customer("cus_new", userId),
+                "/v1/customers/cus_test" => StripeCheckoutFixturePayload.Customer("cus_test", userId),
                 "/v1/subscriptions" => new { data = Array.Empty<object>(), has_more = false },
-                "/v1/checkout/sessions" or "/v1/billing_portal/sessions" => new { url = destination },
+                "/v1/checkout/sessions" when request.Method == HttpMethod.Get => StripeCheckoutFixturePayload.EmptyList(),
+                "/v1/checkout/sessions" => StripeCheckoutFixturePayload.Open(await request.Content!.ReadAsStringAsync(cancellationToken), destination),
+                "/v1/billing_portal/sessions" => new { url = destination },
                 _ => throw new InvalidOperationException("Unexpected provider request.")
             };
 
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(payload) });
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(payload) };
         }
     }
 }

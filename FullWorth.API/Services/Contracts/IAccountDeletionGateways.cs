@@ -81,6 +81,9 @@ public enum AccountBillingDeletionSafety
 
 public interface IAccountBillingDeletionSafetyGateway
 {
+    Task<IAsyncDisposable?> TryAcquireAccountLeaseAsync(
+        Guid userId, CancellationToken cancellationToken = default);
+
     Task<AccountBillingDeletionSafety> CheckAsync(
         Guid userId, string? email, CancellationToken cancellationToken = default);
 }

@@ -115,6 +115,8 @@ sh "$root_dir/deploy/tests/production-deploy-workflow-tests.sh" ||
     fail "production deployment target-confirmation regression suite failed."
 sh "$root_dir/deploy/tests/production-deployment-target-tests.sh" ||
     fail "production deployment target helper regression suite failed."
+sh "$root_dir/deploy/tests/stripe-provider-configuration-tests.sh" ||
+    fail "read-only Stripe provider configuration regression suite failed."
 
 grep -Fq 'fullworth-application-entrypoint' "$root_dir/Dockerfile" ||
     fail "API image does not apply the protected key-ring entrypoint."

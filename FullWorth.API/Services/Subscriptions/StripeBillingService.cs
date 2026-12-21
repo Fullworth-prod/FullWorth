@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -7,6 +8,7 @@ using FullWorth.API.Data;
 using FullWorth.API.Data.Entities;
 using FullWorth.API.Services.Contracts;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 
 namespace FullWorth.API.Services.Subscriptions;
@@ -421,6 +423,7 @@ public sealed class StripeBillingService(
         string? email,
         CancellationToken cancellationToken)
     {
+        await using var transaction = await BeginReconciliationTransactionAsync(userId, cancellationToken);
         var state = await GetCurrentSubscriptionAsync(
             userId,
             email,
@@ -430,6 +433,33 @@ public sealed class StripeBillingService(
             userId,
             state,
             cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+    }
+
+    private async Task<IDbContextTransaction?> BeginReconciliationTransactionAsync(
+        Guid userId, CancellationToken cancellationToken)
+    {
+        if (!dbContext.Database.IsRelational()) return null;
+
+        // One transaction-scoped advisory lock per FullWorth identity. A
+        // provider state read and its entitlement/receipt commit must be
+        // serialized across webhook and authenticated sync workers, including
+        // separate application instances. PostgreSQL releases the lock on
+        // transaction completion, rollback, cancellation or lost connection.
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes($"FullWorth.Stripe.Entitlement:v1:{userId:D}"));
+        var key = BinaryPrimitives.ReadInt64LittleEndian(digest);
+        var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            await dbContext.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock({key})", cancellationToken);
+            return transaction;
+        }
+        catch
+        {
+            await transaction.DisposeAsync();
+            throw;
+        }
     }
 
     public async Task HandleWebhookAsync(
@@ -492,11 +522,15 @@ public sealed class StripeBillingService(
                 (paymentStatus == "paid" ||
                     (eventType == "checkout.session.completed" && paymentStatus == "no_payment_required")))
             {
-                await ReconcileSubscriptionReferenceAsync(
+                if (await ReconcileSubscriptionReferenceAsync(
                     GetExpandableId(objectElement, "subscription"),
                     GetExpandableId(objectElement, "customer"),
                     objectElement,
-                    cancellationToken);
+                    eventId!,
+                    cancellationToken))
+                {
+                    return;
+                }
             }
 
             await CompleteWebhookEventAsync(
@@ -537,7 +571,10 @@ public sealed class StripeBillingService(
         {
             // Event snapshots can arrive late or out of order. Resolve ownership
             // through the provider graph and reconcile its current state instead.
-            await ReconcileInvoiceAsync(objectElement, cancellationToken);
+            if (await ReconcileInvoiceAsync(objectElement, eventId!, cancellationToken))
+            {
+                return;
+            }
         }
         else if (eventType.StartsWith(
                 "customer.subscription.",
@@ -545,11 +582,15 @@ public sealed class StripeBillingService(
         {
             // Do not resolve an account from event metadata alone. The exact
             // subscription/customer graph must establish ownership first.
-            await ReconcileSubscriptionReferenceAsync(
+            if (await ReconcileSubscriptionReferenceAsync(
                 GetExpandableId(objectElement, "id"),
                 GetExpandableId(objectElement, "customer"),
                 objectElement,
-                cancellationToken);
+                eventId!,
+                cancellationToken))
+            {
+                return;
+            }
         }
 
         await CompleteWebhookEventAsync(
@@ -557,8 +598,9 @@ public sealed class StripeBillingService(
             cancellationToken);
     }
 
-    private async Task ReconcileInvoiceAsync(
+    private async Task<bool> ReconcileInvoiceAsync(
         JsonElement invoice,
+        string eventId,
         CancellationToken cancellationToken)
     {
         var legacySubscriptionId = GetExpandableId(invoice, "subscription");
@@ -578,26 +620,30 @@ public sealed class StripeBillingService(
         if (legacySubscriptionId is not null && parentSubscriptionId is not null &&
             !string.Equals(legacySubscriptionId, parentSubscriptionId, StringComparison.Ordinal))
         {
-            return;
+            return false;
         }
 
-        await ReconcileSubscriptionReferenceAsync(
+        return await ReconcileSubscriptionReferenceAsync(
             parentSubscriptionId ?? legacySubscriptionId,
             GetExpandableId(invoice, "customer"),
             eventOwnershipEvidence: null,
+            eventId,
             cancellationToken);
     }
 
-    private async Task ReconcileSubscriptionReferenceAsync(
+    // False means the caller may record an ignored event. True means the
+    // receipt was already recorded or has been committed with reconciliation.
+    private async Task<bool> ReconcileSubscriptionReferenceAsync(
         string? subscriptionId,
         string? customerId,
         JsonElement? eventOwnershipEvidence,
+        string eventId,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(subscriptionId) || !subscriptionId.StartsWith("sub_", StringComparison.Ordinal) ||
             string.IsNullOrWhiteSpace(customerId) || !customerId.StartsWith("cus_", StringComparison.Ordinal))
         {
-            return;
+            return false;
         }
 
         using var subscriptionDocument = await SendAsync(
@@ -611,7 +657,7 @@ public sealed class StripeBillingService(
             !string.Equals(GetExpandableId(subscription, "customer"), customerId, StringComparison.Ordinal) ||
             !ParseSubscription(subscription).IsFullWorthPlan)
         {
-            return;
+            return false;
         }
 
         // FullWorth has no locally persisted Stripe customer ID. Resolve the
@@ -629,7 +675,7 @@ public sealed class StripeBillingService(
             metadata.ValueKind != JsonValueKind.Object ||
             !Guid.TryParse(GetString(metadata, UserMetadataKey), out var userId))
         {
-            return;
+            return false;
         }
 
         if (subscription.TryGetProperty("metadata", out var subscriptionMetadata) &&
@@ -637,13 +683,23 @@ public sealed class StripeBillingService(
             subscriptionMetadata.TryGetProperty(UserMetadataKey, out _) &&
             !HasUserMetadata(subscription, userId))
         {
-            return;
+            return false;
         }
 
         if (eventOwnershipEvidence is { } evidence &&
             (HasConflictingEventOwnership(evidence, userId)))
         {
-            return;
+            return false;
+        }
+
+        await using var transaction = await BeginReconciliationTransactionAsync(userId, cancellationToken);
+
+        // Another delivery may have committed while ownership was being
+        // resolved or while this worker waited on the account's lock.
+        if (await dbContext.StripeWebhookEvents.AsNoTracking().AnyAsync(
+                candidate => candidate.EventId == eventId, cancellationToken))
+        {
+            return true;
         }
 
         // If a historical duplicate customer exists, do not let its event
@@ -654,7 +710,7 @@ public sealed class StripeBillingService(
         if (resolvedCustomerId is not null &&
             !string.Equals(resolvedCustomerId, customerId, StringComparison.Ordinal))
         {
-            return;
+            return false;
         }
 
         // Resolve current state across the customer's FullWorth subscriptions,
@@ -672,6 +728,9 @@ public sealed class StripeBillingService(
         }
 
         await SyncPaidEntitlementAsync(userId, state, cancellationToken, saveChanges: false);
+        await CompleteWebhookEventAsync(eventId, cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        return true;
     }
 
     private async Task CompleteWebhookEventAsync(

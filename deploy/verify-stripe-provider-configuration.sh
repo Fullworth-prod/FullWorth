@@ -163,7 +163,8 @@ jq -e --arg url "$webhook_url" --argjson live "$live" '
         ($events | type == "array" and index("*") == null) and
         (["checkout.session.completed", "checkout.session.async_payment_succeeded",
           "customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted",
-          "invoice.paid", "invoice.payment_failed"] -
+          "invoice.paid", "invoice.payment_failed",
+          "charge.refunded", "charge.dispute.created", "radar.early_fraud_warning.created"] -
           $events | length == 0)))] | length == 1)
 ' "$response" >/dev/null 2>&1 ||
     fail "Exactly one enabled webhook must target the configured API URL with the supported subscription lifecycle events." 69

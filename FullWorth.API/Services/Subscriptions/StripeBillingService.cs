@@ -7,6 +7,7 @@ using FullWorth.API.Data;
 using FullWorth.API.Data.Entities;
 using FullWorth.API.Services.Contracts;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace FullWorth.API.Services.Subscriptions;
 
@@ -15,7 +16,8 @@ public sealed class StripeBillingService(
     StripeBillingOptions options,
     FullWorthDbContext dbContext,
     IIdentityUserExistenceGateway userExistenceGateway,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    ILogger<StripeBillingService>? logger = null)
 {
     private const string StripeApiBaseUrl = "https://api.stripe.com/v1/";
     private const string UserMetadataKey = "billwatch_user_id";
@@ -462,7 +464,35 @@ public sealed class StripeBillingService(
             return;
         }
 
-        if (eventType is "invoice.paid" or "invoice.payment_failed")
+        if (eventType is "charge.refunded" or "charge.dispute.created" or "radar.early_fraud_warning.created")
+        {
+            // Resolve from Stripe's current provider graph, not event metadata.
+            // A refund, dispute, or warning requires operator review; it does
+            // not by itself establish a safe entitlement or refund decision.
+            var subscriptions = await StripeChargeRiskResolver.ResolveAsync(
+                eventType,
+                objectElement,
+                (path, token) => SendAsync(HttpMethod.Get, path, content: null, cancellationToken: token),
+                subscription => ParseSubscription(subscription).IsFullWorthPlan,
+                cancellationToken);
+
+            if (subscriptions.Count == 0)
+            {
+                logger?.LogWarning(
+                    "Stripe risk review required: {StripeEventType} {StripeEventId}; no verified FullWorth subscription resolved.",
+                    eventType, eventId);
+            }
+            else
+            {
+                foreach (var subscriptionId in subscriptions)
+                {
+                    logger?.LogWarning(
+                        "Stripe risk review required: {StripeEventType} {StripeEventId}, verified subscription {StripeSubscriptionId}.",
+                        eventType, eventId, subscriptionId);
+                }
+            }
+        }
+        else if (eventType is "invoice.paid" or "invoice.payment_failed")
         {
             // Event snapshots can arrive late or out of order. Resolve ownership
             // through the provider graph and reconcile its current state instead.

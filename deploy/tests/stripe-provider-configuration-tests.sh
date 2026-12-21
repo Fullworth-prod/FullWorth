@@ -79,7 +79,8 @@ case "$url" in
             webhook) printf '%s' '{"object":"list","has_more":false,"data":[]}' > "$output" ;;
             wildcard) printf '%s' '{"object":"list","has_more":false,"data":[{"url":"https://api.fullworth.test/api/subscription/webhooks/stripe","status":"enabled","livemode":false,"enabled_events":["*"]}]}' > "$output" ;;
             missing_invoice) printf '%s' '{"object":"list","has_more":false,"data":[{"url":"https://api.fullworth.test/api/subscription/webhooks/stripe","status":"enabled","livemode":false,"enabled_events":["checkout.session.completed","checkout.session.async_payment_succeeded","customer.subscription.created","customer.subscription.updated","customer.subscription.deleted"]}]}' > "$output" ;;
-            *) printf '%s' '{"object":"list","has_more":false,"data":[{"url":"https://api.fullworth.test/api/subscription/webhooks/stripe","status":"enabled","livemode":false,"enabled_events":["checkout.session.completed","checkout.session.async_payment_succeeded","customer.subscription.created","customer.subscription.updated","customer.subscription.deleted","invoice.paid","invoice.payment_failed"]}]}' > "$output" ;;
+            missing_risk) printf '%s' '{"object":"list","has_more":false,"data":[{"url":"https://api.fullworth.test/api/subscription/webhooks/stripe","status":"enabled","livemode":false,"enabled_events":["checkout.session.completed","checkout.session.async_payment_succeeded","customer.subscription.created","customer.subscription.updated","customer.subscription.deleted","invoice.paid","invoice.payment_failed"]}]}' > "$output" ;;
+            *) printf '%s' '{"object":"list","has_more":false,"data":[{"url":"https://api.fullworth.test/api/subscription/webhooks/stripe","status":"enabled","livemode":false,"enabled_events":["checkout.session.completed","checkout.session.async_payment_succeeded","customer.subscription.created","customer.subscription.updated","customer.subscription.deleted","invoice.paid","invoice.payment_failed","charge.refunded","charge.dispute.created","radar.early_fraud_warning.created"]}]}' > "$output" ;;
         esac ;;
     *) exit 22 ;;
 esac
@@ -104,7 +105,7 @@ grep -q 'Actual signed delivery' "$temp_dir/result" ||
 if grep -v '^GET https://api.stripe.com/v1/' "$log"; then fail "unexpected provider call"; fi
 if grep -q 'SYNTHETIC_FIXTURE' "$log" "$temp_dir/result"; then fail "secret-like fixture leaked"; fi
 
-for failure in account price mode payment_methods portal webhook wildcard missing_invoice; do
+for failure in account price mode payment_methods portal webhook wildcard missing_invoice missing_risk; do
     if STRIPE_PROOF_TEST_FAILURE="$failure" run_proof >/dev/null 2>&1; then
         fail "accepted wrong provider state: $failure"
     fi

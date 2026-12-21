@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace FullWorth.API.Controllers;
 
@@ -22,7 +23,8 @@ public sealed class SubscriptionController(
     IIdentityUserExistenceGateway userExistenceGateway,
     TimeProvider timeProvider,
     IHttpClientFactory httpClientFactory,
-    IConfiguration configuration)
+    IConfiguration configuration,
+    ILogger<StripeBillingService> billingLogger)
     : ControllerBase
 {
     private const int StripeWebhookMaxPayloadBytes = 256 * 1024;
@@ -79,7 +81,7 @@ public sealed class SubscriptionController(
                 effective?.StartsAtUtc,
                 effective?.EndsAtUtc,
                 effective?.Source.ToString(),
-                billingAvailable || providerState?.IsPastDue == true,
+                billingAvailable || providerState?.PreservePaidThrough == true,
                 isPaid,
                 providerState?.BillingInterval,
                 providerState?.CancelAtPeriodEnd ?? false,
@@ -371,7 +373,8 @@ public sealed class SubscriptionController(
             StripeBillingOptions.FromConfiguration(configuration),
             dbContext,
             userExistenceGateway,
-            timeProvider);
+            timeProvider,
+            billingLogger);
 
     private static async Task<StripeWebhookPayloadReadResult> ReadWebhookPayloadAsync(
         Stream requestBody,

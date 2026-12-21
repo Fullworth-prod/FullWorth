@@ -57,6 +57,15 @@ is absent. A delayed paid event cannot restore a canceled subscription, and
 a delayed failure cannot override a currently paid renewal. Trial access remains
 bounded by the provider's trial end.
 
+Refund, dispute, and early-fraud-warning events resolve the subscription via the
+provider's Charge, Invoice (or paginated InvoicePayment), and Subscription
+objects. They produce a structured operator-review warning with the Stripe
+event ID, event type, and verified subscription ID only (or unresolved status).
+They never automatically refund, revoke, or change entitlements. Provider
+errors and inconsistent graph results leave no completed receipt; the operator
+must verify alert routing and review in accordance with the
+[billing risk review runbook](deploy/STRIPE-BILLING-RISK-REVIEW.md).
+
 Completed receipts older than 32
 days are pruned in bounded batches of 500; this exceeds Stripe's normal retry and
 manual resend windows while preventing indefinite receipt retention.

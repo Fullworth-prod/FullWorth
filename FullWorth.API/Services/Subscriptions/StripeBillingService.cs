@@ -244,15 +244,13 @@ public sealed class StripeBillingService(
 
         var url = GetString(document.RootElement, "url");
 
-        if (string.IsNullOrWhiteSpace(url) ||
-            !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        if (!IsExpectedStripeHostedDestination(url, "checkout.stripe.com"))
         {
             throw new StripeBillingException(
                 "The billing provider did not return a valid checkout URL.");
         }
 
-        return url;
+        return url!;
     }
 
     public async Task<string> CreatePortalUrlAsync(
@@ -287,15 +285,13 @@ public sealed class StripeBillingService(
 
         var url = GetString(document.RootElement, "url");
 
-        if (string.IsNullOrWhiteSpace(url) ||
-            !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        if (!IsExpectedStripeHostedDestination(url, "billing.stripe.com"))
         {
             throw new StripeBillingException(
                 "The billing provider did not return a valid management URL.");
         }
 
-        return url;
+        return url!;
     }
 
     public async Task<StripeSubscriptionState?> GetCurrentSubscriptionAsync(
@@ -1251,6 +1247,18 @@ public sealed class StripeBillingService(
                 "Paid billing is not configured for this FullWorth environment.");
         }
     }
+
+    // Only the standard Stripe-hosted domains are approved for FullWorth.
+    // Reject lookalikes, credentials, non-default ports and parser ambiguity.
+    private static bool IsExpectedStripeHostedDestination(string? url, string expectedHost) =>
+        !string.IsNullOrWhiteSpace(url) &&
+        url.StartsWith("https://", StringComparison.Ordinal) &&
+        !url.Any(character => char.IsControl(character) || char.IsWhiteSpace(character) || character == '\\') &&
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+        string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal) &&
+        string.Equals(uri.IdnHost, expectedHost, StringComparison.OrdinalIgnoreCase) &&
+        uri.IsDefaultPort &&
+        string.IsNullOrEmpty(uri.UserInfo);
 
     private static string NormalizeBillingInterval(string? value) =>
         string.Equals(value, "yearly", StringComparison.OrdinalIgnoreCase)

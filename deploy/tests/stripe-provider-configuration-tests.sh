@@ -58,14 +58,22 @@ case "$url" in
             printf '%s' '{"id":"acct_synthetic"}' > "$output"
         fi ;;
     */v1/prices/price_monthtest)
-        if [ "${STRIPE_PROOF_TEST_FAILURE:-}" = price ]; then
-            printf '%s' '{"id":"price_monthtest","object":"price","active":true,"livemode":false,"type":"recurring","currency":"usd","unit_amount":1099,"recurring":{"interval":"month","interval_count":1},"product":"prod_fullworth"}' > "$output"
-        else
-            printf '%s' '{"id":"price_monthtest","object":"price","active":true,"livemode":false,"type":"recurring","currency":"usd","unit_amount":999,"recurring":{"interval":"month","interval_count":1},"product":"prod_fullworth"}' > "$output"
-        fi ;;
+        fixture='{"id":"price_monthtest","object":"price","active":true,"livemode":false,"type":"recurring","currency":"usd","unit_amount":999,"billing_scheme":"per_unit","recurring":{"interval":"month","interval_count":1,"usage_type":"licensed"},"product":"prod_fullworth"}'
+        case "${STRIPE_PROOF_TEST_FAILURE:-}" in
+            price) mutation='.unit_amount = 1099' ;;
+            wrong_currency) mutation='.currency = "eur"' ;;
+            metered) mutation='.recurring.usage_type = "metered"' ;;
+            meter) mutation='.recurring.meter = "mtr_test"' ;;
+            default_trial) mutation='.recurring.trial_period_days = 7' ;;
+            tiered) mutation='.billing_scheme = "tiered"' ;;
+            transform) mutation='.transform_quantity = {"divide_by":2,"round":"down"}' ;;
+            custom) mutation='.custom_unit_amount = {"minimum":1}' ;;
+            *) mutation='.' ;;
+        esac
+        printf '%s' "$fixture" | jq -c "$mutation" > "$output" ;;
     */v1/prices/price_yeartest)
         if [ "${STRIPE_PROOF_TEST_FAILURE:-}" = mode ]; then live=true; else live=false; fi
-        printf '{"id":"price_yeartest","object":"price","active":true,"livemode":%s,"type":"recurring","currency":"usd","unit_amount":9999,"recurring":{"interval":"year","interval_count":1},"product":"prod_fullworth"}' "$live" > "$output" ;;
+        printf '{"id":"price_yeartest","object":"price","active":true,"livemode":%s,"type":"recurring","currency":"usd","unit_amount":9999,"billing_scheme":"per_unit","recurring":{"interval":"year","interval_count":1,"usage_type":"licensed"},"product":"prod_fullworth"}' "$live" > "$output" ;;
     */v1/products/prod_fullworth)
         printf '%s' '{"id":"prod_fullworth","object":"product","active":true,"livemode":false}' > "$output" ;;
     */v1/payment_method_configurations/pmc_trialtest)
@@ -105,7 +113,7 @@ grep -q 'Actual signed delivery' "$temp_dir/result" ||
 if grep -v '^GET https://api.stripe.com/v1/' "$log"; then fail "unexpected provider call"; fi
 if grep -q 'SYNTHETIC_FIXTURE' "$log" "$temp_dir/result"; then fail "secret-like fixture leaked"; fi
 
-for failure in account price mode payment_methods portal webhook wildcard missing_invoice missing_risk; do
+for failure in account price wrong_currency metered meter default_trial tiered transform custom mode payment_methods portal webhook wildcard missing_invoice missing_risk; do
     if STRIPE_PROOF_TEST_FAILURE="$failure" run_proof >/dev/null 2>&1; then
         fail "accepted wrong provider state: $failure"
     fi

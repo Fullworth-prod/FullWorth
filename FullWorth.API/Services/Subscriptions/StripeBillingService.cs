@@ -810,13 +810,25 @@ public sealed class StripeBillingService(
         var amount = GetInt64(root, "unit_amount");
         var currency = GetString(root, "currency");
         var expectedInterval = billingInterval == "yearly" ? "year" : "month";
+        var expectedAmount = billingInterval == "yearly"
+            ? StripeBillingOptions.YearlyPriceUsdCents
+            : StripeBillingOptions.MonthlyPriceUsdCents;
 
+        // The currently approved launch catalog is fixed-price USD. Verify
+        // the actual provider price before displaying it or creating Checkout.
         if (!string.Equals(GetString(root, "id"), priceId, StringComparison.Ordinal) ||
             GetBoolean(root, "active") != true ||
-            amount is null or <= 0 ||
-            string.IsNullOrWhiteSpace(currency) ||
+            amount is null || amount.Value != expectedAmount ||
+            !string.Equals(currency, "usd", StringComparison.OrdinalIgnoreCase) ||
+            GetString(root, "type") != "recurring" ||
+            GetString(root, "billing_scheme") != "per_unit" ||
+            HasNonNullProperty(root, "transform_quantity") ||
+            HasNonNullProperty(root, "custom_unit_amount") ||
             !root.TryGetProperty("recurring", out var recurring) ||
             recurring.ValueKind != JsonValueKind.Object ||
+            GetString(recurring, "usage_type") != "licensed" ||
+            HasNonNullProperty(recurring, "meter") ||
+            HasNonNullProperty(recurring, "trial_period_days") ||
             !recurring.TryGetProperty("interval_count", out var intervalCount) ||
             intervalCount.ValueKind != JsonValueKind.Number ||
             !intervalCount.TryGetInt64(out var intervalCountValue) ||
@@ -827,13 +839,13 @@ public sealed class StripeBillingService(
                 StringComparison.OrdinalIgnoreCase))
         {
             throw new StripeBillingException(
-                "The configured billing plan is unavailable or does not match its billing interval.");
+                "The configured billing plan is unavailable or does not match the approved USD pricing and interval.");
         }
 
         return new StripeBillingPlan(
             billingInterval,
             amount.Value,
-            currency.ToUpperInvariant());
+            "USD");
     }
 
     private async Task<string> GetOrCreateCustomerIdAsync(
@@ -1288,6 +1300,10 @@ public sealed class StripeBillingService(
             _ => null
         };
     }
+
+    private static bool HasNonNullProperty(JsonElement element, string propertyName) =>
+        element.TryGetProperty(propertyName, out var property) &&
+        property.ValueKind != JsonValueKind.Null;
 
     private static long? GetInt64(JsonElement element, string propertyName) =>
         element.TryGetProperty(propertyName, out var property) &&

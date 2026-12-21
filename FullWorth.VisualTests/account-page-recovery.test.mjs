@@ -68,8 +68,8 @@ export async function verifyAccountPageRecovery(page, outputDir) {
     if (endpoint === "/bff/subscription/plans")
       return route.fulfill(plansMode === "failed" ? { status: 503, json: {} }
         : { json: plansMode === "empty" ? [] : [
-          { billingInterval: "monthly", unitAmount: 900, currency: "USD", trialDays },
-          { billingInterval: "yearly", unitAmount: 9000, currency: "USD", trialDays }] });
+          { billingInterval: "monthly", unitAmount: 999, currency: "USD", trialDays },
+          { billingInterval: "yearly", unitAmount: 9999, currency: "USD", trialDays }] });
     throw new Error("Unexpected account fixture read: " + endpoint);
   };
   await page.route(pattern, handler);
@@ -415,7 +415,7 @@ export async function verifyAccountPageRecovery(page, outputDir) {
     await goto("/app/subscription");
     await button("Start 7-day free trial").first().waitFor();
     assert.equal(await button("Start 7-day free trial").count(), 2);
-    await page.getByText("7 days free, then $9.00 per month until canceled. Payment method required. Cancel before your trial ends to avoid a charge.", { exact: true }).waitFor();
+    await page.getByText("7 days free, then automatically renews at $9.99 per month until canceled. Payment card required. Cancel before your trial ends to avoid a renewal charge.", { exact: true }).waitFor();
     await button("Start 7-day free trial").first().click();
     await page.getByText("FullWorth could not start secure checkout.", { exact: true }).waitFor();
     const trialCheckout = writes.filter(w => w.endpoint.endsWith("/checkout")).at(-1);

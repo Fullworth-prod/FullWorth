@@ -603,7 +603,9 @@ public sealed class StripeSubscriptionItemPeriodTests
                 active = true,
                 unit_amount = 999,
                 currency = "usd",
-                recurring = new { interval = "month", interval_count = 1 }
+                type = "recurring",
+                billing_scheme = "per_unit",
+                recurring = new { interval = "month", interval_count = 1, usage_type = "licensed" }
             }),
             "/v1/customers/cus_synthetic_period" => JsonSerializer.Serialize(new
             {

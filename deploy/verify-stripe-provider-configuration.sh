@@ -116,7 +116,9 @@ check_price()
     jq -e --arg id "$id" --arg interval "$interval" --argjson cents "$cents" --argjson live "$live" '
         .id == $id and .object == "price" and .active == true and .livemode == $live and
         .type == "recurring" and .currency == "usd" and .unit_amount == $cents and
+        .billing_scheme == "per_unit" and .transform_quantity == null and .custom_unit_amount == null and
         .recurring.interval == $interval and .recurring.interval_count == 1 and
+        .recurring.usage_type == "licensed" and .recurring.meter == null and .recurring.trial_period_days == null and
         (.product | type == "string" and test("^prod_[A-Za-z0-9]+$"))
     ' "$response" >/dev/null 2>&1 ||
         fail "Configured $interval price does not match the approved USD recurring catalog." 69

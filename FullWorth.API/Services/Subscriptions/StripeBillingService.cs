@@ -184,7 +184,7 @@ public sealed class StripeBillingService(
             email,
             cancellationToken);
 
-        if (current?.IsPastDue == true)
+        if (current?.PreservePaidThrough == true)
         {
             throw new StripeBillingException(
                 "Resolve the outstanding subscription payment in Manage billing before starting a new plan.");

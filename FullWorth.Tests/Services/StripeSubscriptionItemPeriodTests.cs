@@ -288,6 +288,22 @@ public sealed class StripeSubscriptionItemPeriodTests
         Assert.Equal(5, await fixture.Db.StripeWebhookEvents.CountAsync());
     }
 
+    [Fact]
+    public async Task PendingRenewalBlocksDuplicateCheckout()
+    {
+        var subscription = Subscription([
+            Item(MonthlyPrice, Now.AddDays(-1), Now.AddDays(29))
+        ]);
+        subscription["latest_invoice"] = new { id = "in_renewal", status = "open" };
+        using var fixture = await CreateAsync(subscription);
+
+        var exception = await Assert.ThrowsAsync<StripeBillingException>(() =>
+            fixture.Billing.CreateCheckoutUrlAsync(
+                fixture.UserId, "test@example.invalid", "monthly", CancellationToken.None));
+        Assert.Contains("Resolve the outstanding subscription payment", exception.Message);
+        Assert.DoesNotContain("/v1/checkout/sessions", fixture.ProviderCalls);
+    }
+
     [Theory]
     [InlineData("standalone")]
     [InlineData("wrongcustomer")]
@@ -475,6 +491,14 @@ public sealed class StripeSubscriptionItemPeriodTests
             providerCalls.Add(request.RequestUri!.AbsolutePath);
             return request.RequestUri.AbsolutePath switch
             {
+            "/v1/prices/" + MonthlyPrice => JsonSerializer.Serialize(new
+            {
+                id = MonthlyPrice,
+                active = true,
+                unit_amount = 999,
+                currency = "usd",
+                recurring = new { interval = "month", interval_count = 1 }
+            }),
             "/v1/customers/cus_synthetic_period" => JsonSerializer.Serialize(new
             {
                 id = "cus_synthetic_period",

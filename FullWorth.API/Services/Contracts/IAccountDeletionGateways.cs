@@ -71,3 +71,16 @@ public interface IAccountSubscriptionDeletionGateway
         Guid userId,
         CancellationToken cancellationToken = default);
 }
+
+public enum AccountBillingDeletionSafety
+{
+    Clear,
+    BillingUnresolved,
+    Unverified
+}
+
+public interface IAccountBillingDeletionSafetyGateway
+{
+    Task<AccountBillingDeletionSafety> CheckAsync(
+        Guid userId, string? email, CancellationToken cancellationToken = default);
+}

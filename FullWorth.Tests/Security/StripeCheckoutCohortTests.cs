@@ -140,6 +140,13 @@ public sealed class StripeCheckoutCohortTests
     [InlineData(true, "past_due")]
     [InlineData(false, "active")]
     [InlineData(true, "active")]
+    [InlineData(false, "incomplete")]
+    [InlineData(true, "incomplete")]
+    [InlineData(false, "unpaid")]
+    [InlineData(true, "unpaid")]
+    [InlineData(false, "paused")]
+    [InlineData(true, "paused")]
+    [InlineData(true, "trialing")]
     public async Task UnsettledSubscriberCanRecoverBillingWithoutStartingAnotherCheckout(
         bool canStartCheckout, string providerStatus)
     {
@@ -346,10 +353,13 @@ public sealed class StripeCheckoutCohortTests
                 },
                 "/v1/subscriptions" when SubscriptionStatus is { } status => new
                 {
+                    has_more = false,
                     data = new[]
                     {
                         new
                         {
+                            id = "sub_test",
+                            customer = "cus_test",
                             status,
                             latest_invoice = new { status = InvoiceStatus },
                             current_period_end = DateTimeOffset.UtcNow.AddDays(29).ToUnixTimeSeconds(),
@@ -357,7 +367,7 @@ public sealed class StripeCheckoutCohortTests
                         }
                     }
                 },
-                "/v1/subscriptions" => new { data = Array.Empty<object>() },
+                "/v1/subscriptions" => new { data = Array.Empty<object>(), has_more = false },
                 "/v1/payment_method_configurations/pmc_trialtest" => new
                 {
                     id = TrialConfigurationState == "wrong_id" ? "pmc_other" : "pmc_trialtest",

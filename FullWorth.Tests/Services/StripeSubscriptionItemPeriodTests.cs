@@ -1,3 +1,4 @@
+using FullWorth.Tests.Infrastructure;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -733,18 +734,17 @@ public sealed class StripeSubscriptionItemPeriodTests
                 billing_scheme = "per_unit",
                 recurring = new { interval = "month", interval_count = 1, usage_type = "licensed" }
             }),
-            "/v1/customers/cus_synthetic_period" => JsonSerializer.Serialize(new
-            {
-                id = "cus_synthetic_period",
-                metadata = new { billwatch_user_id = userId.ToString("D") }
-            }),
+            "/v1/customers/cus_synthetic_period" => JsonSerializer.Serialize(StripeCheckoutFixturePayload.Customer("cus_synthetic_period", userId)),
+            "/v1/customers" => JsonSerializer.Serialize(StripeCheckoutFixturePayload.EmptyList()),
             "/v1/customers/search" => JsonSerializer.Serialize(new
             {
-                data = new[] { new { id = canonicalCustomerId, metadata =
-                    new Dictionary<string, string> { ["billwatch_user_id"] = userId.ToString("D") } } }
+                @object = "search_result", has_more = false,
+                data = new[] { StripeCheckoutFixturePayload.Customer(canonicalCustomerId, userId) }
             }),
             "/v1/subscriptions" => listOverride?.Invoke(request) ?? JsonSerializer.Serialize(new { data = currentSubscriptions ?? [subscription], has_more = false }),
-            "/v1/checkout/sessions" => """{"url":"https://checkout.stripe.com/c/pay/synthetic"}""",
+            "/v1/checkout/sessions" when request.Method == HttpMethod.Get => JsonSerializer.Serialize(StripeCheckoutFixturePayload.EmptyList()),
+            "/v1/checkout/sessions" => JsonSerializer.Serialize(StripeCheckoutFixturePayload.Open(
+                request.Content!.ReadAsStringAsync().GetAwaiter().GetResult(), "https://checkout.stripe.com/c/pay/synthetic")),
             "/v1/subscriptions/sub_synthetic_period" => JsonSerializer.Serialize(subscription),
             _ => throw new InvalidOperationException("Unexpected provider request.")
             };

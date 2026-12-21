@@ -316,9 +316,17 @@ public sealed class StripeBillingService(
             return null;
         }
 
+        return await GetCurrentSubscriptionForCustomerAsync(customerId, cancellationToken);
+    }
+
+    private async Task<StripeSubscriptionState?> GetCurrentSubscriptionForCustomerAsync(
+        string customerId,
+        CancellationToken cancellationToken,
+        bool requireInvoiceEvidence = false)
+    {
         using var document = await SendAsync(
             HttpMethod.Get,
-            $"subscriptions?customer={Uri.EscapeDataString(customerId)}&status=all&limit=10",
+            $"subscriptions?customer={Uri.EscapeDataString(customerId)}&status=all&limit=10&expand%5B%5D=data.latest_invoice",
             content: null,
             cancellationToken);
 
@@ -333,14 +341,21 @@ public sealed class StripeBillingService(
 
         foreach (var item in data.EnumerateArray())
         {
-            var state = ParseSubscription(item);
+            if (requireInvoiceEvidence &&
+                !string.Equals(GetExpandableId(item, "customer"), customerId, StringComparison.Ordinal))
+            {
+                throw new StripeBillingException(
+                    "The billing provider returned a subscription for an unexpected customer.");
+            }
+
+            var state = ParseSubscription(item, requireInvoiceEvidence);
 
             if (!state.IsFullWorthPlan)
             {
                 continue;
             }
 
-            if (fallback is null || (state.IsPastDue && !fallback.IsPastDue))
+            if (fallback is null || (state.PreservePaidThrough && !fallback.PreservePaidThrough))
             {
                 fallback = state;
             }
@@ -447,7 +462,13 @@ public sealed class StripeBillingService(
             return;
         }
 
-        if (eventType.StartsWith(
+        if (eventType is "invoice.paid" or "invoice.payment_failed")
+        {
+            // Event snapshots can arrive late or out of order. Resolve ownership
+            // through the provider graph and reconcile its current state instead.
+            await ReconcileInvoiceAsync(objectElement, cancellationToken);
+        }
+        else if (eventType.StartsWith(
                 "customer.subscription.",
                 StringComparison.Ordinal))
         {
@@ -473,6 +494,106 @@ public sealed class StripeBillingService(
         await CompleteWebhookEventAsync(
             eventId!,
             cancellationToken);
+    }
+
+    private async Task ReconcileInvoiceAsync(
+        JsonElement invoice,
+        CancellationToken cancellationToken)
+    {
+        var legacySubscriptionId = GetExpandableId(invoice, "subscription");
+        string? parentSubscriptionId = null;
+
+        if (invoice.TryGetProperty("parent", out var parent) &&
+            parent.ValueKind == JsonValueKind.Object &&
+            GetString(parent, "type") == "subscription_details" &&
+            parent.TryGetProperty("subscription_details", out var details) &&
+            details.ValueKind == JsonValueKind.Object)
+        {
+            parentSubscriptionId = GetExpandableId(details, "subscription");
+        }
+
+        // Newer invoice versions use parent.subscription_details.subscription.
+        // Standalone invoices and contradictory ownership evidence are ignored.
+        if (legacySubscriptionId is not null && parentSubscriptionId is not null &&
+            !string.Equals(legacySubscriptionId, parentSubscriptionId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var subscriptionId = parentSubscriptionId ?? legacySubscriptionId;
+        var customerId = GetExpandableId(invoice, "customer");
+        if (string.IsNullOrWhiteSpace(subscriptionId) || !subscriptionId.StartsWith("sub_", StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(customerId) || !customerId.StartsWith("cus_", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        using var subscriptionDocument = await SendAsync(
+            HttpMethod.Get,
+            $"subscriptions/{Uri.EscapeDataString(subscriptionId)}",
+            content: null,
+            cancellationToken);
+        var subscription = subscriptionDocument.RootElement;
+
+        if (!string.Equals(GetString(subscription, "id"), subscriptionId, StringComparison.Ordinal) ||
+            !string.Equals(GetExpandableId(subscription, "customer"), customerId, StringComparison.Ordinal) ||
+            !ParseSubscription(subscription).IsFullWorthPlan)
+        {
+            return;
+        }
+
+        // FullWorth has no locally persisted Stripe customer ID. Resolve the
+        // exact Customer first, then use its application metadata as the mapping.
+        // Never use metadata from the invoice itself for ownership.
+        using var customerDocument = await SendAsync(
+            HttpMethod.Get,
+            $"customers/{Uri.EscapeDataString(customerId)}",
+            content: null,
+            cancellationToken);
+        var customer = customerDocument.RootElement;
+        if (!string.Equals(GetString(customer, "id"), customerId, StringComparison.Ordinal) ||
+            GetBoolean(customer, "deleted") == true ||
+            !customer.TryGetProperty("metadata", out var metadata) ||
+            metadata.ValueKind != JsonValueKind.Object ||
+            !Guid.TryParse(GetString(metadata, UserMetadataKey), out var userId))
+        {
+            return;
+        }
+
+        if (subscription.TryGetProperty("metadata", out var subscriptionMetadata) &&
+            subscriptionMetadata.ValueKind == JsonValueKind.Object &&
+            subscriptionMetadata.TryGetProperty(UserMetadataKey, out _) &&
+            !HasUserMetadata(subscription, userId))
+        {
+            return;
+        }
+
+        // If a historical duplicate customer exists, do not let its invoice
+        // change the entitlement attached to the currently resolved customer.
+        // Search can lag a newly created Customer, so an empty search is not
+        // treated as contradictory evidence after the exact graph was verified.
+        var resolvedCustomerId = await FindCustomerIdAsync(userId, email: null, cancellationToken: cancellationToken);
+        if (resolvedCustomerId is not null &&
+            !string.Equals(resolvedCustomerId, customerId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        // Resolve current state across the customer's FullWorth subscriptions,
+        // not just the subscription referenced by a potentially old invoice.
+        // An active subscription must have positive latest-invoice payment
+        // evidence before this handler can create or extend paid access.
+        var state = await GetCurrentSubscriptionForCustomerAsync(
+            customerId, cancellationToken, requireInvoiceEvidence: true);
+        if (state is null)
+        {
+            // A matching subscription was just retrieved; a missing list result
+            // is inconsistent. Leave no receipt so Stripe can retry.
+            throw new StripeBillingException(
+                "The billing provider returned inconsistent subscription data.");
+        }
+
+        await SyncPaidEntitlementAsync(userId, state, cancellationToken, saveChanges: false);
     }
 
     private async Task CompleteWebhookEventAsync(
@@ -550,7 +671,7 @@ public sealed class StripeBillingService(
     {
         // Stripe can advance the billing period before collecting the renewal.
         // Preserve any existing paid-through date until the payment succeeds.
-        if (state?.IsPastDue == true)
+        if (state?.PreservePaidThrough == true)
         {
             return;
         }
@@ -808,6 +929,7 @@ public sealed class StripeBillingService(
         return element.TryGetProperty("metadata", out var metadata) &&
                metadata.ValueKind == JsonValueKind.Object &&
                metadata.TryGetProperty(UserMetadataKey, out var userMetadata) &&
+               userMetadata.ValueKind == JsonValueKind.String &&
                Guid.TryParse(userMetadata.GetString(), out var metadataUserId) &&
                metadataUserId == userId;
     }
@@ -818,14 +940,16 @@ public sealed class StripeBillingService(
     {
         using var document = await SendAsync(
             HttpMethod.Get,
-            $"subscriptions/{Uri.EscapeDataString(subscriptionId)}",
+            $"subscriptions/{Uri.EscapeDataString(subscriptionId)}?expand%5B%5D=latest_invoice",
             content: null,
             cancellationToken);
 
         return ParseSubscription(document.RootElement);
     }
 
-    private StripeSubscriptionState ParseSubscription(JsonElement subscription)
+    private StripeSubscriptionState ParseSubscription(
+        JsonElement subscription,
+        bool requireInvoiceEvidence = false)
     {
         var status = GetString(subscription, "status") ?? "unknown";
         var currentPeriodStart = FromUnixSeconds(GetInt64(subscription, "current_period_start"));
@@ -884,13 +1008,26 @@ public sealed class StripeBillingService(
         var cancelAtPeriodEnd = GetBoolean(subscription, "cancel_at_period_end") == true ||
             (currentPeriodEnd is not null && cancelAt == currentPeriodEnd);
 
+        // Billing periods can advance while a renewal invoice is still draft/open.
+        // Expanded latest_invoice evidence prevents granting that unpaid period.
+        // Invoice-triggered reconciliation also fails closed if expansion is absent.
+        var hasLatestInvoice = subscription.TryGetProperty("latest_invoice", out var latestInvoice);
+        var paymentPending = isFullWorthPlan &&
+            string.Equals(status, "active", StringComparison.OrdinalIgnoreCase) &&
+            (requireInvoiceEvidence || hasLatestInvoice) &&
+            (!hasLatestInvoice || latestInvoice.ValueKind != JsonValueKind.Object ||
+                GetString(latestInvoice, "status") != "paid");
+
         return new StripeSubscriptionState(
             status,
             billingInterval,
             currentPeriodStart,
             currentPeriodEnd,
             cancelAtPeriodEnd,
-            isFullWorthPlan);
+            isFullWorthPlan)
+        {
+            IsPaymentPending = paymentPending
+        };
     }
 
     private Guid? GetUserId(JsonElement element)
@@ -1108,6 +1245,22 @@ public sealed class StripeBillingService(
             ? property.GetString()
             : null;
 
+    private static string? GetExpandableId(JsonElement element, string propertyName)
+    {
+        if (element.ValueKind != JsonValueKind.Object ||
+            !element.TryGetProperty(propertyName, out var property))
+        {
+            return null;
+        }
+
+        return property.ValueKind switch
+        {
+            JsonValueKind.String => property.GetString(),
+            JsonValueKind.Object => GetString(property, "id"),
+            _ => null
+        };
+    }
+
     private static long? GetInt64(JsonElement element, string propertyName) =>
         element.TryGetProperty(propertyName, out var property) &&
         property.ValueKind == JsonValueKind.Number &&
@@ -1143,8 +1296,12 @@ public sealed record StripeSubscriptionState(
     public bool IsPastDue =>
         IsFullWorthPlan && string.Equals(Status, "past_due", StringComparison.OrdinalIgnoreCase);
 
+    public bool IsPaymentPending { get; init; }
+
+    public bool PreservePaidThrough => IsPastDue || IsPaymentPending;
+
     public bool IsEntitled(DateTimeOffset nowUtc) =>
-        IsFullWorthPlan &&
+        IsFullWorthPlan && !IsPaymentPending &&
         (string.Equals(Status, "active", StringComparison.OrdinalIgnoreCase) ||
          string.Equals(Status, "trialing", StringComparison.OrdinalIgnoreCase)) &&
         CurrentPeriodEndUtc is not null &&

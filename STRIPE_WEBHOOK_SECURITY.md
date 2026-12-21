@@ -38,7 +38,26 @@ receipt that could suppress Stripe's retry.
 
 Customer-subscription events reconcile current provider state instead of trusting
 delivery order. A delayed active event cannot restore an entitlement after Stripe
-reports the current subscription as canceled. Completed receipts older than 32
+reports the current subscription as canceled.
+
+`invoice.paid` and `invoice.payment_failed` also reconcile current provider state.
+The handler resolves the subscription reference (legacy or
+`parent.subscription_details.subscription`), retrieves that subscription and
+verifies its customer and FullWorth price, then retrieves the exact customer.
+Since FullWorth does not persist Stripe customer IDs locally, the verified
+customer's FullWorth user metadata is the explicit mapping fallback; invoice
+metadata never establishes ownership. Contradictory references, unrelated
+products and mismatched ownership are ignored.
+
+Current subscription reads request the expanded latest invoice. When an active
+subscription's expanded invoice is not paid, the previously earned paid-through
+date is preserved, with no new or extended entitlement. Invoice-event
+reconciliation also requires positive payment evidence if the invoice expansion
+is absent. A delayed paid event cannot restore a canceled subscription, and
+a delayed failure cannot override a currently paid renewal. Trial access remains
+bounded by the provider's trial end.
+
+Completed receipts older than 32
 days are pruned in bounded batches of 500; this exceeds Stripe's normal retry and
 manual resend windows while preventing indefinite receipt retention.
 
@@ -51,6 +70,9 @@ Repository tests cover:
 - non-JSON content;
 - replay of both handled and ignored events;
 - skipped provider work on replay;
+- both legacy and current invoice references, mismatched ownership, unrelated
+  invoices, failed/recovered renewals, missing invoice evidence, and delayed
+  paid/failed events;
 - atomic receipt persistence with entitlement changes; and
 - expired-receipt pruning.
 

@@ -115,4 +115,5 @@ await using (var db = Db())
     Require(await db.SubscriptionReviews.AnyAsync(r => r.Id == foreignReview.Id), "Preserve foreign reviews.");
     Require(await db.BankTransactions.CountAsync() == 1, "Review deletion cannot erase posted payments.");
 }
+checks += await StripeCheckoutAttemptStorageChecks.RunAsync(Db, connection);
 Console.WriteLine($"Subscription verification PostgreSQL: {checks} checks passed; synthetic isolated fixture only.");

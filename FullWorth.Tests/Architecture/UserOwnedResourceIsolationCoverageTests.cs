@@ -96,6 +96,10 @@ public sealed class UserOwnedResourceIsolationCoverageTests
                     Evidence<Security.UserOwnedResourceIsolationTests>(
                         nameof(Security.UserOwnedResourceIsolationTests.RecentPaydayPlans_DoNotExposeAnotherUsersHistory)),
 
+                [typeof(StripeCheckoutAttemptEntity)] =
+                    Evidence<StripeCheckoutAttemptStoreTests>(
+                        nameof(StripeCheckoutAttemptStoreTests.ForeignOwner_CannotReadOrBindAnotherAccountAttempt)),
+
                 [typeof(SubscriptionReviewEntity)] =
                     Evidence<Security.SubscriptionReviewAuthorizationTests>(
                         nameof(Security.SubscriptionReviewAuthorizationTests.ForeignReview_ReadWriteAndListAreOwnerScoped)),

@@ -42,6 +42,7 @@
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="FullWorth.Tests" />
+		<InternalsVisibleTo Include="FullWorth.SubscriptionVerificationChecks" />
 	</ItemGroup>
 
 </Project>

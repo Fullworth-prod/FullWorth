@@ -1,0 +1,96 @@
+using System.Net;
+using System.Net.Http.Json;
+using FullWorth.API.Data;
+using FullWorth.API.Services.Identity;
+using FullWorth.API.Services.Subscriptions;
+using Microsoft.EntityFrameworkCore;
+
+namespace FullWorth.Tests.Services;
+
+public sealed class StripeHostedDestinationTests
+{
+    public static IEnumerable<object?[]> Destinations()
+    {
+        foreach (var checkout in new[] { true, false })
+        {
+            var host = checkout ? "checkout.stripe.com" : "billing.stripe.com";
+            var oppositeHost = checkout ? "billing.stripe.com" : "checkout.stripe.com";
+            yield return [checkout, $"https://{host}/synthetic#opaque", true];
+            yield return [checkout, $"https://{host}:443/synthetic", true];
+            foreach (var url in new string?[]
+            {
+                "https://example.test/fake",
+                $"https://{oppositeHost}/synthetic",
+                $"https://{host}.example.test/path",
+                $"https://{host}@example.test/path",
+                $"https://synthetic@{host}/path",
+                $"https://{host}:444/path",
+                $"https://{host}./path",
+                $"http://{host}/path",
+                $" https://{host}/path",
+                $"https://{host}/path\\other",
+                $"https://{host}/path with space",
+                null
+            })
+                yield return [checkout, url, false];
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Destinations))]
+    public async Task CheckoutAndPortalRequireTheirOwnApprovedStripeOrigin(
+        bool checkout, string? destination, bool expectedValid)
+    {
+        var userId = Guid.NewGuid();
+        using var db = new FullWorthDbContext(new DbContextOptionsBuilder<FullWorthDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString("N")).Options);
+        using var client = new HttpClient(new ProviderHandler(userId, destination));
+        var service = new StripeBillingService(client, new StripeBillingOptions
+        {
+            Enabled = true,
+            SecretKey = "sk_test_synthetic_hosted_destination",
+            WebhookSecret = "whsec_synthetic_hosted_destination",
+            MonthlyPriceId = "price_month",
+            YearlyPriceId = "price_year",
+            PublicWebBaseUrl = "https://fullworth.org"
+        }, db, new IdentityUserExistenceGateway(db), TimeProvider.System);
+
+        Task<string> RedirectAsync() => checkout
+            ? service.CreateCheckoutUrlAsync(userId, "synthetic@example.invalid", "monthly", CancellationToken.None)
+            : service.CreatePortalUrlAsync(userId, "synthetic@example.invalid", CancellationToken.None);
+
+        if (expectedValid)
+            Assert.Equal(destination, await RedirectAsync());
+        else
+        {
+            var error = await Assert.ThrowsAsync<StripeBillingException>(RedirectAsync);
+            Assert.Contains("did not return a valid", error.Message);
+            Assert.DoesNotContain("example.test", error.Message);
+        }
+    }
+
+    private sealed class ProviderHandler(Guid userId, string? destination) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            object payload = request.RequestUri!.AbsolutePath switch
+            {
+                "/v1/prices/price_month" => new
+                {
+                    id = "price_month", active = true, currency = "usd", unit_amount = 999,
+                    recurring = new { interval = "month", interval_count = 1 }
+                },
+                "/v1/customers/search" => new
+                {
+                    data = new[] { new { id = "cus_test", metadata = new { billwatch_user_id = userId } } }
+                },
+                "/v1/subscriptions" => new { data = Array.Empty<object>() },
+                "/v1/checkout/sessions" or "/v1/billing_portal/sessions" => new { url = destination },
+                _ => throw new InvalidOperationException("Unexpected provider request.")
+            };
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(payload) });
+        }
+    }
+}

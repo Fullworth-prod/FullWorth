@@ -47,11 +47,15 @@ public sealed class StripeBillingPlanValidationTests
                 "/v1/subscriptions" =>
                     JsonSerializer.Serialize(new
                     {
+                        has_more = false,
                         data = new[]
                         {
                             new
                             {
+                                id = "sub_test",
+                                customer = "cus_test",
                                 status = "active",
+                                latest_invoice = new { status = "paid" },
                                 current_period_end = periodEnd,
                                 items = new
                                 {
@@ -87,18 +91,22 @@ public sealed class StripeBillingPlanValidationTests
                     {
                         id = MonthlyPriceId,
                         active = true,
-                        unit_amount = 900,
+                        unit_amount = 999,
                         currency = "usd",
-                        recurring = new { interval = providerInterval, interval_count = 1 }
+                        type = "recurring",
+                        billing_scheme = "per_unit",
+                        recurring = new { usage_type = "licensed", interval = providerInterval, interval_count = 1 }
                     }),
                 "/v1/prices/price_billwatch_yearly_test" =>
                     JsonSerializer.Serialize(new
                     {
                         id = YearlyPriceId,
                         active = true,
-                        unit_amount = 9000,
+                        unit_amount = 9999,
                         currency = "usd",
-                        recurring = new { interval = "year", interval_count = 1 }
+                        type = "recurring",
+                        billing_scheme = "per_unit",
+                        recurring = new { usage_type = "licensed", interval = "year", interval_count = 1 }
                     }),
                 _ => throw new InvalidOperationException("Unexpected Stripe request.")
             });
@@ -129,9 +137,11 @@ public sealed class StripeBillingPlanValidationTests
                     {
                         id = MonthlyPriceId,
                         active = false,
-                        unit_amount = 900,
+                        unit_amount = 999,
                         currency = "usd",
-                        recurring = new { interval = "month", interval_count = 1 }
+                        type = "recurring",
+                        billing_scheme = "per_unit",
+                        recurring = new { usage_type = "licensed", interval = "month", interval_count = 1 }
                     }),
                 _ => throw new InvalidOperationException(
                     "Checkout must stop before creating a customer or session.")
@@ -186,7 +196,8 @@ public sealed class StripeBillingPlanValidationTests
                 : MonthlyPriceId;
             var recurring = new Dictionary<string, object?>
             {
-                ["interval"] = id == YearlyPriceId ? "year" : "month"
+                ["interval"] = id == YearlyPriceId ? "year" : "month",
+                ["usage_type"] = "licensed"
             };
             var countJson = id == rejectedPriceId ? intervalCountJson : "1";
             if (countJson is not null)
@@ -199,8 +210,10 @@ public sealed class StripeBillingPlanValidationTests
             {
                 id,
                 active = true,
-                unit_amount = id == YearlyPriceId ? 5999 : 799,
+                unit_amount = id == YearlyPriceId ? 9999 : 999,
                 currency = "usd",
+                type = "recurring",
+                billing_scheme = "per_unit",
                 recurring
             });
         });
@@ -219,6 +232,68 @@ public sealed class StripeBillingPlanValidationTests
         Assert.Equal(displayReads + 1, priceReads);
         Assert.Empty(await service.Db.SubscriptionEntitlements.ToListAsync());
         Assert.Empty(await service.Db.StripeWebhookEvents.ToListAsync());
+    }
+
+    public static IEnumerable<object[]> UnapprovedPriceShapes()
+    {
+        foreach (var billingInterval in new[] { "monthly", "yearly" })
+        foreach (var fault in new[] { "amount", "currency", "type", "scheme", "usage", "transform", "custom", "meter", "defaulttrial" })
+            yield return [billingInterval, fault];
+    }
+
+    [Theory]
+    [MemberData(nameof(UnapprovedPriceShapes))]
+    public async Task UnapprovedPriceCannotReachCheckoutOrPlanDisplay(string billingInterval, string fault)
+    {
+        var rejectedPriceId = billingInterval == "yearly" ? YearlyPriceId : MonthlyPriceId;
+        using var service = CreateService(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path != $"/v1/prices/{MonthlyPriceId}" && path != $"/v1/prices/{YearlyPriceId}")
+                throw new InvalidOperationException("Unapproved price must stop before customer or checkout requests.");
+            var yearly = path.EndsWith(YearlyPriceId, StringComparison.Ordinal);
+            var id = yearly ? YearlyPriceId : MonthlyPriceId;
+            var recurring = new Dictionary<string, object?>
+            {
+                ["interval"] = yearly ? "year" : "month",
+                ["interval_count"] = 1,
+                ["usage_type"] = "licensed"
+            };
+            var price = new Dictionary<string, object?>
+            {
+                ["id"] = id,
+                ["active"] = true,
+                ["unit_amount"] = yearly ? 9999 : 999,
+                ["currency"] = "usd",
+                ["type"] = "recurring",
+                ["billing_scheme"] = "per_unit",
+                ["recurring"] = recurring
+            };
+
+            if (id == rejectedPriceId)
+            {
+                switch (fault)
+                {
+                    case "amount": price["unit_amount"] = yearly ? 10000 : 1000; break;
+                    case "currency": price["currency"] = "eur"; break;
+                    case "type": price["type"] = "one_time"; break;
+                    case "scheme": price["billing_scheme"] = "tiered"; break;
+                    case "usage": recurring["usage_type"] = "metered"; break;
+                    case "transform": price["transform_quantity"] = new { divide_by = 2, round = "down" }; break;
+                    case "custom": price["custom_unit_amount"] = new { minimum = 1 }; break;
+                    case "meter": recurring["meter"] = "mtr_test"; break;
+                    case "defaulttrial": recurring["trial_period_days"] = 7; break;
+                }
+            }
+
+            return JsonSerializer.Serialize(price);
+        });
+
+        await Assert.ThrowsAsync<StripeBillingException>(() =>
+            service.Billing.GetPlansAsync(CancellationToken.None));
+        await Assert.ThrowsAsync<StripeBillingException>(() =>
+            service.Billing.CreateCheckoutUrlAsync(
+                Guid.NewGuid(), "synthetic@example.invalid", billingInterval, CancellationToken.None));
     }
 
     [Fact]
@@ -265,7 +340,7 @@ public sealed class StripeBillingPlanValidationTests
                         id = "cus_test",
                         metadata = new { billwatch_user_id = userId.ToString("D") }
                     }),
-                    "/v1/subscriptions" => JsonSerializer.Serialize(new { data = new[] { currentSubscription } }),
+                    "/v1/subscriptions" => JsonSerializer.Serialize(new { data = new[] { currentSubscription }, has_more = false }),
                     _ => throw new InvalidOperationException(
                         "Unexpected Stripe request.")
                 };

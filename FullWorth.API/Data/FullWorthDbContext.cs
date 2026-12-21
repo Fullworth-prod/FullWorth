@@ -72,6 +72,9 @@ public sealed class FullWorthDbContext
     public DbSet<PlaidLinkSessionEntity> PlaidLinkSessions =>
         Set<PlaidLinkSessionEntity>();
 
+    public DbSet<StripeCheckoutAttemptEntity> StripeCheckoutAttempts =>
+        Set<StripeCheckoutAttemptEntity>();
+
     public DbSet<StripeWebhookEventEntity> StripeWebhookEvents =>
         Set<StripeWebhookEventEntity>();
 

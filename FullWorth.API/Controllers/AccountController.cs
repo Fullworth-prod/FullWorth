@@ -25,6 +25,7 @@ public sealed class AccountController : ControllerBase
     private readonly IAccountBillDeletionGateway _billDeletionGateway;
     private readonly IAccountStatementDeletionGateway _statementDeletionGateway;
     private readonly IAccountSubscriptionDeletionGateway _subscriptionDeletionGateway;
+    private readonly IAccountBillingDeletionSafetyGateway _billingDeletionSafetyGateway;
     private readonly ILogger<AccountController> _logger;
     private readonly ILogger _securityLogger;
     private readonly SecuritySensitiveActionAlertAggregator
@@ -38,6 +39,7 @@ public sealed class AccountController : ControllerBase
         IAccountBillDeletionGateway billDeletionGateway,
         IAccountStatementDeletionGateway statementDeletionGateway,
         IAccountSubscriptionDeletionGateway subscriptionDeletionGateway,
+        IAccountBillingDeletionSafetyGateway billingDeletionSafetyGateway,
         ILogger<AccountController> logger,
         ILoggerFactory loggerFactory,
         SecuritySensitiveActionAlertAggregator
@@ -50,6 +52,7 @@ public sealed class AccountController : ControllerBase
         _billDeletionGateway = billDeletionGateway;
         _statementDeletionGateway = statementDeletionGateway;
         _subscriptionDeletionGateway = subscriptionDeletionGateway;
+        _billingDeletionSafetyGateway = billingDeletionSafetyGateway;
         _logger = logger;
         _securityLogger =
             SecuritySensitiveActionLog.CreateLogger(
@@ -202,6 +205,25 @@ public sealed class AccountController : ControllerBase
                     message =
                         "FullWorth staff accounts cannot be self-deleted while privileged roles are assigned. Remove the staff roles through the authorized admin workflow first."
                 });
+        }
+
+        // Verify billing before any bank revocation, file quarantine or data
+        // deletion. A renewable subscription or open checkout must not be
+        // orphaned by erasing the identity that can manage it.
+        var billingSafety = await _billingDeletionSafetyGateway.CheckAsync(userId, user.Email, cancellationToken);
+        if (billingSafety == AccountBillingDeletionSafety.BillingUnresolved)
+        {
+            return Conflict(new
+            {
+                message = "FullWorth cannot safely delete this account while billing is unresolved. Resolve billing first. Your FullWorth account was not deleted."
+            });
+        }
+        if (billingSafety != AccountBillingDeletionSafety.Clear)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new
+            {
+                message = "FullWorth could not verify billing safety. Your FullWorth account was not deleted. Try again or contact support."
+            });
         }
 
         /*

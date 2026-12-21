@@ -54,7 +54,7 @@
   <data name="Manage billing" xml:space="preserve"><value>Gestionar facturación</value></data>
   <data name="Subscription payment past due" xml:space="preserve"><value>Pago de suscripción vencido</value></data>
   <data name="Subscription payment pending" xml:space="preserve"><value>Pago de suscripción pendiente</value></data>
-  <data name="Your renewal has not settled yet. Manage billing to check your invoice or payment method." xml:space="preserve"><value>El pago de tu renovación aún no se ha completado. Gestiona la facturación para consultar tu factura o método de pago.</value></data>
+  <data name="Your access is not confirmed yet. Manage billing to review your payment or renewal status." xml:space="preserve"><value>Tu acceso aún no está confirmado. Gestiona la facturación para revisar el estado del pago o la renovación.</value></data>
   <data name="Open billing to update your payment method or pay the outstanding invoice." xml:space="preserve"><value>Abre la facturación para actualizar tu método de pago o pagar la factura pendiente.</value></data>
   <data name="Simple pricing" xml:space="preserve"><value>Precios sencillos</value></data>
   <data name="Choose how you want to pay" xml:space="preserve"><value>Elige cómo quieres pagar</value></data>
@@ -98,7 +98,9 @@
   <data name="Your free trial is active." xml:space="preserve"><value>Tu prueba gratuita está activa.</value></data>
   <data name="Your selected plan renews automatically at the end of the trial. Manage billing to cancel before then." xml:space="preserve"><value>Tu plan seleccionado se renueva automáticamente al finalizar la prueba. Gestiona la facturación para cancelar antes de esa fecha.</value></data>
   <data name="Your free trial will end without renewing." xml:space="preserve"><value>Tu prueba gratuita terminará sin renovarse.</value></data>
-  <data name="7 days free, then {0} per {1} until canceled. Payment method required. Cancel before your trial ends to avoid a charge." xml:space="preserve"><value>7 días gratis, después {0} por {1} hasta cancelar. Se requiere un método de pago. Cancela antes de que termine la prueba para evitar un cargo.</value></data>
+  <data name="7 days free, then automatically renews at {0} per {1} until canceled. Payment card required. Cancel before your trial ends to avoid a renewal charge." xml:space="preserve"><value>7 días gratis; después se renueva automáticamente a {0} por {1} hasta que canceles. Se requiere una tarjeta de pago. Cancela antes de que termine la prueba para evitar el cargo de renovación.</value></data>
   <data name="Start 7-day free trial" xml:space="preserve"><value>Iniciar prueba gratuita de 7 días</value></data>
   <data name="Subscription access" xml:space="preserve"><value>Acceso por suscripción</value></data>
+  <data name="Subscription needs attention" xml:space="preserve"><value>La suscripción requiere atención</value></data>
+  <data name="An existing subscription needs attention. Review it in Manage billing before starting a new plan." xml:space="preserve"><value>Una suscripción existente requiere atención. Revísala en Gestionar facturación antes de iniciar un nuevo plan.</value></data>
 </root>

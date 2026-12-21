@@ -305,6 +305,131 @@ public sealed class StripeSubscriptionItemPeriodTests
     }
 
     [Theory]
+    [InlineData("incomplete")]
+    [InlineData("unpaid")]
+    [InlineData("paused")]
+    [InlineData("active")]
+    [InlineData("trialing")]
+    [InlineData("future_provider_state")]
+    public async Task NonterminalSubscriptionWithNoCurrentAccessBlocksAnotherCheckout(string providerStatus)
+    {
+        var subscription = Subscription([Item(MonthlyPrice, Now.AddDays(-30), Now.AddDays(-1))]);
+        subscription["status"] = providerStatus;
+        using var fixture = await CreateAsync(subscription);
+        var state = await fixture.Billing.GetCurrentSubscriptionAsync(fixture.UserId, null, CancellationToken.None);
+        Assert.NotNull(state);
+        Assert.False(state.IsEntitled(Now));
+        Assert.True(state.BlocksNewCheckout);
+        Assert.True(state.NeedsBillingAttention(Now));
+
+        await Assert.ThrowsAsync<StripeBillingException>(() => fixture.Billing.CreateCheckoutUrlAsync(
+            fixture.UserId, "test@example.invalid", "monthly", CancellationToken.None));
+        Assert.DoesNotContain("/v1/checkout/sessions", fixture.ProviderCalls);
+    }
+
+    [Theory]
+    [InlineData("canceled")]
+    [InlineData("incomplete_expired")]
+    public async Task TerminalSubscriptionsPermitNewPaidCheckout(string providerStatus)
+    {
+        var subscription = Subscription([Item(MonthlyPrice, Now.AddDays(-30), Now.AddDays(-1))]);
+        subscription["status"] = providerStatus;
+        using var fixture = await CreateAsync(subscription);
+        var state = await fixture.Billing.GetCurrentSubscriptionAsync(fixture.UserId, null, CancellationToken.None);
+        Assert.NotNull(state);
+        Assert.False(state.BlocksNewCheckout);
+        Assert.False(state.NeedsBillingAttention(Now));
+        Assert.Equal("https://checkout.stripe.com/c/pay/synthetic",
+            await fixture.Billing.CreateCheckoutUrlAsync(fixture.UserId, "test@example.invalid", "monthly", CancellationToken.None));
+        Assert.Contains("/v1/checkout/sessions", fixture.ProviderCalls);
+    }
+
+    [Theory]
+    [InlineData("active")]
+    [InlineData("unpaid")]
+    public async Task LaterPageCurrentSubscriptionCannotBeHiddenByCanceledHistory(string providerStatus)
+    {
+        var old = Subscription([Item(MonthlyPrice, Now.AddMonths(-2), Now.AddMonths(-1))]);
+        old["status"] = "canceled";
+        var current = Subscription([Item(YearlyPrice, Now.AddDays(-1), Now.AddYears(1))]);
+        current["id"] = "sub_new";
+        current["customer"] = "cus_synthetic_period";
+        current["status"] = providerStatus;
+        var pages = 0;
+        using var fixture = await CreateAsync(old, listOverride: request =>
+        {
+            pages++;
+            var query = request.RequestUri!.Query;
+            return query.Contains("starting_after=sub_synthetic_period", StringComparison.Ordinal)
+                ? JsonSerializer.Serialize(new { data = new[] { current }, has_more = false })
+                : JsonSerializer.Serialize(new { data = new[] { old }, has_more = true });
+        });
+
+        var state = await fixture.Billing.GetCurrentSubscriptionAsync(fixture.UserId, null, CancellationToken.None);
+        Assert.NotNull(state);
+        Assert.Equal("yearly", state.BillingInterval);
+        Assert.Equal(providerStatus, state.Status);
+        Assert.Equal(providerStatus == "active", state.IsEntitled(Now));
+        Assert.Equal(2, pages);
+        await Assert.ThrowsAsync<StripeBillingException>(() => fixture.Billing.CreateCheckoutUrlAsync(
+            fixture.UserId, "test@example.invalid", "monthly", CancellationToken.None));
+        Assert.DoesNotContain("/v1/checkout/sessions", fixture.ProviderCalls);
+        Assert.Equal(4, pages);
+    }
+
+    [Theory]
+    [InlineData("missingdata")]
+    [InlineData("missinghasmore")]
+    [InlineData("emptycontinuedpage")]
+    [InlineData("wrongcustomer")]
+    [InlineData("repeatedcursor")]
+    [InlineData("truncateditems")]
+    public async Task IncompleteProviderReadDoesNotRevokeAccessOrPermitCheckout(string fault)
+    {
+        var old = Subscription([Item(MonthlyPrice, Now.AddMonths(-2), Now.AddMonths(-1))]);
+        old["status"] = "canceled";
+        using var fixture = await CreateAsync(old, listOverride: request => fault switch
+        {
+            "missingdata" => """{"has_more":false}""",
+            "missinghasmore" => """{"data":[]}""",
+            "emptycontinuedpage" => """{"data":[],"has_more":true}""",
+            "wrongcustomer" => JsonSerializer.Serialize(new { data = new[] {
+                new { id = "sub_wrong", customer = "cus_wrong", status = "active",
+                    items = new { data = new[] { Item(MonthlyPrice, Now.AddDays(-1), Now.AddDays(29)) } } }
+            }, has_more = false }),
+            "repeatedcursor" => JsonSerializer.Serialize(new { data = new[] { old }, has_more = true }),
+            "truncateditems" => JsonSerializer.Serialize(new { data = new[] {
+                new { id = "sub_other", customer = "cus_synthetic_period", status = "active",
+                    items = new { data = new[] { Item("price_other", Now.AddDays(-1), Now.AddDays(29)) }, has_more = true } }
+            }, has_more = false }),
+            _ => throw new InvalidOperationException("Unexpected fixture fault.")
+        });
+        var prior = await fixture.Db.SubscriptionEntitlements.SingleAsync();
+
+        await Assert.ThrowsAsync<StripeBillingException>(() => fixture.Billing.SyncCurrentSubscriptionAsync(
+            fixture.UserId, null, CancellationToken.None));
+        Assert.False(prior.IsRevoked);
+        Assert.Equal(Now.AddYears(1), prior.EndsAtUtc);
+
+        await Assert.ThrowsAsync<StripeBillingException>(() => fixture.Billing.CreateCheckoutUrlAsync(
+            fixture.UserId, "test@example.invalid", "monthly", CancellationToken.None));
+        Assert.DoesNotContain("/v1/checkout/sessions", fixture.ProviderCalls);
+    }
+
+    [Fact]
+    public async Task AuthenticatedSyncCannotGrantActiveAccessWithoutPaidInvoiceEvidence()
+    {
+        var subscription = Subscription([Item(MonthlyPrice, Now.AddDays(-1), Now.AddDays(29))]);
+        subscription.Remove("latest_invoice");
+        using var fixture = await CreateAsync(subscription);
+        fixture.Db.SubscriptionEntitlements.Remove(await fixture.Db.SubscriptionEntitlements.SingleAsync());
+        await fixture.Db.SaveChangesAsync();
+
+        await fixture.Billing.SyncCurrentSubscriptionAsync(fixture.UserId, null, CancellationToken.None);
+        Assert.Empty(await fixture.Db.SubscriptionEntitlements.ToListAsync());
+    }
+
+    [Theory]
     [InlineData("standalone")]
     [InlineData("wrongcustomer")]
     [InlineData("wrongsubscription")]
@@ -573,7 +698,8 @@ public sealed class StripeSubscriptionItemPeriodTests
 
     private static async Task<Fixture> CreateAsync(
         Dictionary<string, object> subscription, string canonicalCustomerId = "cus_synthetic_period",
-        Dictionary<string, object>[]? currentSubscriptions = null)
+        Dictionary<string, object>[]? currentSubscriptions = null,
+        Func<HttpRequestMessage, string>? listOverride = null)
     {
         var userId = Guid.NewGuid();
         var db = new FullWorthDbContext(new DbContextOptionsBuilder<FullWorthDbContext>()
@@ -603,7 +729,9 @@ public sealed class StripeSubscriptionItemPeriodTests
                 active = true,
                 unit_amount = 999,
                 currency = "usd",
-                recurring = new { interval = "month", interval_count = 1 }
+                type = "recurring",
+                billing_scheme = "per_unit",
+                recurring = new { interval = "month", interval_count = 1, usage_type = "licensed" }
             }),
             "/v1/customers/cus_synthetic_period" => JsonSerializer.Serialize(new
             {
@@ -615,7 +743,8 @@ public sealed class StripeSubscriptionItemPeriodTests
                 data = new[] { new { id = canonicalCustomerId, metadata =
                     new Dictionary<string, string> { ["billwatch_user_id"] = userId.ToString("D") } } }
             }),
-            "/v1/subscriptions" => JsonSerializer.Serialize(new { data = currentSubscriptions ?? [subscription] }),
+            "/v1/subscriptions" => listOverride?.Invoke(request) ?? JsonSerializer.Serialize(new { data = currentSubscriptions ?? [subscription], has_more = false }),
+            "/v1/checkout/sessions" => """{"url":"https://checkout.stripe.com/c/pay/synthetic"}""",
             "/v1/subscriptions/sub_synthetic_period" => JsonSerializer.Serialize(subscription),
             _ => throw new InvalidOperationException("Unexpected provider request.")
             };

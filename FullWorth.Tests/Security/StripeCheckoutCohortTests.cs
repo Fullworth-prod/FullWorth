@@ -140,6 +140,13 @@ public sealed class StripeCheckoutCohortTests
     [InlineData(true, "past_due")]
     [InlineData(false, "active")]
     [InlineData(true, "active")]
+    [InlineData(false, "incomplete")]
+    [InlineData(true, "incomplete")]
+    [InlineData(false, "unpaid")]
+    [InlineData(true, "unpaid")]
+    [InlineData(false, "paused")]
+    [InlineData(true, "paused")]
+    [InlineData(true, "trialing")]
     public async Task UnsettledSubscriberCanRecoverBillingWithoutStartingAnotherCheckout(
         bool canStartCheckout, string providerStatus)
     {
@@ -338,18 +345,21 @@ public sealed class StripeCheckoutCohortTests
 
             object payload = path switch
             {
-                "/v1/prices/price_billwatch_monthly_test" => Price("monthly", "month", 799),
-                "/v1/prices/price_billwatch_yearly_test" => Price("yearly", "year", 5999),
+                "/v1/prices/price_billwatch_monthly_test" => Price("monthly", "month", 999),
+                "/v1/prices/price_billwatch_yearly_test" => Price("yearly", "year", 9999),
                 "/v1/customers/search" => new
                 {
                     data = new[] { new { id = "cus_test", metadata = new { billwatch_user_id = UserId } } }
                 },
                 "/v1/subscriptions" when SubscriptionStatus is { } status => new
                 {
+                    has_more = false,
                     data = new[]
                     {
                         new
                         {
+                            id = "sub_test",
+                            customer = "cus_test",
                             status,
                             latest_invoice = new { status = InvoiceStatus },
                             current_period_end = DateTimeOffset.UtcNow.AddDays(29).ToUnixTimeSeconds(),
@@ -357,7 +367,7 @@ public sealed class StripeCheckoutCohortTests
                         }
                     }
                 },
-                "/v1/subscriptions" => new { data = Array.Empty<object>() },
+                "/v1/subscriptions" => new { data = Array.Empty<object>(), has_more = false },
                 "/v1/payment_method_configurations/pmc_trialtest" => new
                 {
                     id = TrialConfigurationState == "wrong_id" ? "pmc_other" : "pmc_trialtest",
@@ -393,7 +403,9 @@ public sealed class StripeCheckoutCohortTests
             active = true,
             unit_amount = amount,
             currency = "usd",
-            recurring = new { interval, interval_count = 1 }
+            type = "recurring",
+            billing_scheme = "per_unit",
+            recurring = new { interval, interval_count = 1, usage_type = "licensed" }
         };
     }
 }

@@ -438,24 +438,20 @@ public sealed class StripeBillingService(
                 "checkout.session.async_payment_succeeded",
                 StringComparison.Ordinal))
         {
-            var userId = GetUserId(objectElement);
-            var subscriptionId = GetString(objectElement, "subscription");
-
-            if (userId is not null &&
-                !string.IsNullOrWhiteSpace(subscriptionId))
+            // A completed trial can require no initial payment; ordinary
+            // paid checkout needs a settled payment. Delayed payment methods
+            // reconcile on the later successful event or invoice lifecycle.
+            var paymentStatus = GetString(objectElement, "payment_status");
+            if (GetString(objectElement, "mode") == "subscription" &&
+                GetString(objectElement, "status") == "complete" &&
+                (paymentStatus == "paid" ||
+                    (eventType == "checkout.session.completed" && paymentStatus == "no_payment_required")))
             {
-                var state = await GetSubscriptionByIdAsync(
-                    subscriptionId,
+                await ReconcileSubscriptionReferenceAsync(
+                    GetExpandableId(objectElement, "subscription"),
+                    GetExpandableId(objectElement, "customer"),
+                    objectElement,
                     cancellationToken);
-
-                if (state.IsFullWorthPlan)
-                {
-                    await SyncPaidEntitlementAsync(
-                        userId.Value,
-                        state,
-                        cancellationToken,
-                        saveChanges: false);
-                }
             }
 
             await CompleteWebhookEventAsync(
@@ -502,23 +498,13 @@ public sealed class StripeBillingService(
                 "customer.subscription.",
                 StringComparison.Ordinal))
         {
-            var userId = GetUserId(objectElement);
-
-            if (userId is not null)
-            {
-                // Reconcile provider state instead of trusting delivery order.
-                // A delayed active event must not restore a canceled entitlement.
-                var state = await GetCurrentSubscriptionAsync(
-                    userId.Value,
-                    email: null,
-                    cancellationToken: cancellationToken);
-
-                await SyncPaidEntitlementAsync(
-                    userId.Value,
-                    state,
-                    cancellationToken,
-                    saveChanges: false);
-            }
+            // Do not resolve an account from event metadata alone. The exact
+            // subscription/customer graph must establish ownership first.
+            await ReconcileSubscriptionReferenceAsync(
+                GetExpandableId(objectElement, "id"),
+                GetExpandableId(objectElement, "customer"),
+                objectElement,
+                cancellationToken);
         }
 
         await CompleteWebhookEventAsync(
@@ -550,8 +536,19 @@ public sealed class StripeBillingService(
             return;
         }
 
-        var subscriptionId = parentSubscriptionId ?? legacySubscriptionId;
-        var customerId = GetExpandableId(invoice, "customer");
+        await ReconcileSubscriptionReferenceAsync(
+            parentSubscriptionId ?? legacySubscriptionId,
+            GetExpandableId(invoice, "customer"),
+            eventOwnershipEvidence: null,
+            cancellationToken);
+    }
+
+    private async Task ReconcileSubscriptionReferenceAsync(
+        string? subscriptionId,
+        string? customerId,
+        JsonElement? eventOwnershipEvidence,
+        CancellationToken cancellationToken)
+    {
         if (string.IsNullOrWhiteSpace(subscriptionId) || !subscriptionId.StartsWith("sub_", StringComparison.Ordinal) ||
             string.IsNullOrWhiteSpace(customerId) || !customerId.StartsWith("cus_", StringComparison.Ordinal))
         {
@@ -598,7 +595,13 @@ public sealed class StripeBillingService(
             return;
         }
 
-        // If a historical duplicate customer exists, do not let its invoice
+        if (eventOwnershipEvidence is { } evidence &&
+            (HasConflictingEventOwnership(evidence, userId)))
+        {
+            return;
+        }
+
+        // If a historical duplicate customer exists, do not let its event
         // change the entitlement attached to the currently resolved customer.
         // Search can lag a newly created Customer, so an empty search is not
         // treated as contradictory evidence after the exact graph was verified.
@@ -610,7 +613,7 @@ public sealed class StripeBillingService(
         }
 
         // Resolve current state across the customer's FullWorth subscriptions,
-        // not just the subscription referenced by a potentially old invoice.
+        // not just the subscription referenced by a potentially old event.
         // An active subscription must have positive latest-invoice payment
         // evidence before this handler can create or extend paid access.
         var state = await GetCurrentSubscriptionForCustomerAsync(
@@ -964,19 +967,6 @@ public sealed class StripeBillingService(
                metadataUserId == userId;
     }
 
-    private async Task<StripeSubscriptionState> GetSubscriptionByIdAsync(
-        string subscriptionId,
-        CancellationToken cancellationToken)
-    {
-        using var document = await SendAsync(
-            HttpMethod.Get,
-            $"subscriptions/{Uri.EscapeDataString(subscriptionId)}?expand%5B%5D=latest_invoice",
-            content: null,
-            cancellationToken);
-
-        return ParseSubscription(document.RootElement);
-    }
-
     private StripeSubscriptionState ParseSubscription(
         JsonElement subscription,
         bool requireInvoiceEvidence = false)
@@ -1060,23 +1050,23 @@ public sealed class StripeBillingService(
         };
     }
 
-    private Guid? GetUserId(JsonElement element)
+    private static bool HasConflictingEventOwnership(JsonElement element, Guid userId)
     {
         if (element.TryGetProperty("metadata", out var metadata) &&
             metadata.ValueKind == JsonValueKind.Object &&
-            metadata.TryGetProperty(UserMetadataKey, out var userMetadata) &&
-            Guid.TryParse(userMetadata.GetString(), out var metadataUserId))
+            metadata.TryGetProperty(UserMetadataKey, out _) &&
+            !HasUserMetadata(element, userId))
         {
-            return metadataUserId;
+            return true;
         }
 
-        if (element.TryGetProperty("client_reference_id", out var clientReference) &&
-            Guid.TryParse(clientReference.GetString(), out var referenceUserId))
-        {
-            return referenceUserId;
-        }
-
-        return null;
+        // Checkout's client_reference_id is optional. If it is supplied,
+        // it must agree with the verified customer, not override ownership.
+        return element.TryGetProperty("client_reference_id", out var reference) &&
+            reference.ValueKind != JsonValueKind.Null &&
+            (reference.ValueKind != JsonValueKind.String ||
+                !Guid.TryParse(reference.GetString(), out var referenceUserId) ||
+                referenceUserId != userId);
     }
 
     private bool VerifyWebhookSignature(

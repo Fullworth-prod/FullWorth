@@ -358,6 +358,8 @@ public sealed class StripeSubscriptionItemPeriodTests
         ]);
         if (unexpanded)
             subscription["latest_invoice"] = "in_unexpanded";
+        else
+            subscription.Remove("latest_invoice");
         using var fixture = await CreateAsync(subscription);
         fixture.Db.SubscriptionEntitlements.Remove(await fixture.Db.SubscriptionEntitlements.SingleAsync());
         await fixture.Db.SaveChangesAsync();
@@ -425,6 +427,7 @@ public sealed class StripeSubscriptionItemPeriodTests
         {
             ["id"] = "sub_synthetic_period",
             ["status"] = "active",
+            ["latest_invoice"] = new { id = "in_paid", status = "paid" },
             ["items"] = new { data = items }
         };
         if (start is not null) subscription["current_period_start"] = start.Value.ToUnixTimeSeconds();
@@ -442,32 +445,135 @@ public sealed class StripeSubscriptionItemPeriodTests
             return;
         }
 
-        var payload = JsonSerializer.Serialize(new
+        var eventObject = SubscriptionEvent(fixture, eventType);
+        await SendEventAsync(fixture, eventType, "evt_syntheticitemperiod", eventObject);
+    }
+
+    private static Dictionary<string, object> SubscriptionEvent(Fixture fixture, string eventType)
+    {
+        var eventObject = new Dictionary<string, object>
         {
-            id = "evt_syntheticitemperiod",
-            type = eventType,
-            data = new
-            {
-                @object = new
-                {
-                    subscription = "sub_synthetic_period",
-                    metadata = new Dictionary<string, string>
-                    {
-                        ["billwatch_user_id"] = fixture.UserId.ToString("D")
-                    }
-                }
-            }
-        });
-        var timestamp = Now.ToUnixTimeSeconds();
-        var signature = Convert.ToHexString(HMACSHA256.HashData(
-            Encoding.UTF8.GetBytes(SigningSecret),
-            Encoding.UTF8.GetBytes($"{timestamp}.{payload}"))).ToLowerInvariant();
-        await fixture.Billing.HandleWebhookAsync(
-            payload, $"t={timestamp},v1={signature}", CancellationToken.None);
+            ["customer"] = "cus_synthetic_period",
+            ["metadata"] = new { billwatch_user_id = fixture.UserId.ToString("D") }
+        };
+        if (eventType.StartsWith("checkout.", StringComparison.Ordinal))
+        {
+            eventObject["id"] = "cs_synthetic";
+            eventObject["subscription"] = "sub_synthetic_period";
+            eventObject["mode"] = "subscription";
+            eventObject["status"] = "complete";
+            eventObject["payment_status"] = "paid";
+            eventObject["client_reference_id"] = fixture.UserId.ToString("D");
+        }
+        else
+        {
+            eventObject["id"] = "sub_synthetic_period";
+            eventObject["status"] = "active";
+        }
+
+        return eventObject;
+    }
+
+    [Theory]
+    [InlineData("checkout.session.completed")]
+    [InlineData("checkout.session.async_payment_succeeded")]
+    [InlineData("customer.subscription.updated")]
+    [InlineData("customer.subscription.deleted")]
+    public async Task DelayedEventForOldSubscriptionCannotRevokeNewPaidSubscription(string eventType)
+    {
+        var old = Subscription([Item(MonthlyPrice, Now.AddMonths(-2), Now.AddMonths(-1))]);
+        old["status"] = "canceled";
+        var current = Subscription([Item(YearlyPrice, Now.AddDays(-1), Now.AddYears(1))]);
+        current["id"] = "sub_new";
+        current["customer"] = "cus_synthetic_period";
+        using var fixture = await CreateAsync(old, currentSubscriptions: [old, current]);
+
+        await SendEventAsync(fixture, eventType, "evt_stalecheckout", SubscriptionEvent(fixture, eventType));
+
+        var entitlement = await fixture.Db.SubscriptionEntitlements.SingleAsync();
+        Assert.False(entitlement.IsRevoked);
+        Assert.Equal(Now.AddYears(1), entitlement.EndsAtUtc);
+        Assert.Equal(Now.AddDays(-1), entitlement.StartsAtUtc);
+        Assert.Equal(1, await fixture.Db.StripeWebhookEvents.CountAsync());
+    }
+
+    [Theory]
+    [InlineData("checkout.session.completed", "wrongcustomer")]
+    [InlineData("checkout.session.completed", "wrongreference")]
+    [InlineData("checkout.session.completed", "wrongmetadata")]
+    [InlineData("checkout.session.completed", "wrongmode")]
+    [InlineData("checkout.session.completed", "unpaid")]
+    [InlineData("checkout.session.completed", "open")]
+    [InlineData("checkout.session.async_payment_succeeded", "unpaid")]
+    [InlineData("customer.subscription.updated", "wrongcustomer")]
+    [InlineData("customer.subscription.updated", "wrongmetadata")]
+    [InlineData("customer.subscription.deleted", "historicalcustomer")]
+    public async Task CheckoutAndSubscriptionEventsRejectContradictoryOwnershipOrUnfinishedCheckout(
+        string eventType, string scenario)
+    {
+        var subscription = Subscription([Item(MonthlyPrice, Now.AddDays(-1), Now.AddDays(29))]);
+        using var fixture = await CreateAsync(subscription,
+            scenario == "historicalcustomer" ? "cus_current" : "cus_synthetic_period");
+        var eventObject = SubscriptionEvent(fixture, eventType);
+        switch (scenario)
+        {
+            case "wrongcustomer": eventObject["customer"] = "cus_other"; break;
+            case "wrongreference": eventObject["client_reference_id"] = Guid.NewGuid().ToString("D"); break;
+            case "wrongmetadata": eventObject["metadata"] = new { billwatch_user_id = Guid.NewGuid().ToString("D") }; break;
+            case "wrongmode": eventObject["mode"] = "payment"; break;
+            case "unpaid": eventObject["payment_status"] = "unpaid"; break;
+            case "open": eventObject["status"] = "open"; break;
+        }
+
+        await SendEventAsync(fixture, eventType, "evt_badcheckout", eventObject);
+        var prior = await fixture.Db.SubscriptionEntitlements.SingleAsync();
+        Assert.Equal(Now.AddYears(1), prior.EndsAtUtc);
+        Assert.False(prior.IsRevoked);
+        Assert.Equal(1, await fixture.Db.StripeWebhookEvents.CountAsync());
+    }
+
+    [Theory]
+    [InlineData("checkout.session.completed")]
+    [InlineData("checkout.session.async_payment_succeeded")]
+    [InlineData("customer.subscription.updated")]
+    public async Task ActiveWebhookWithoutCurrentPaidInvoiceDoesNotGrantAccess(string eventType)
+    {
+        var subscription = Subscription([Item(MonthlyPrice, Now.AddDays(-1), Now.AddDays(29))]);
+        subscription.Remove("latest_invoice");
+        using var fixture = await CreateAsync(subscription);
+        fixture.Db.SubscriptionEntitlements.Remove(await fixture.Db.SubscriptionEntitlements.SingleAsync());
+        await fixture.Db.SaveChangesAsync();
+
+        await SendEventAsync(fixture, eventType, "evt_nopaidinvoice", SubscriptionEvent(fixture, eventType));
+
+        Assert.Empty(await fixture.Db.SubscriptionEntitlements.ToListAsync());
+        Assert.Equal(1, await fixture.Db.StripeWebhookEvents.CountAsync());
+    }
+
+    [Fact]
+    public async Task VerifiedZeroPaymentTrialCheckoutGrantsOnlyActualTrialPeriod()
+    {
+        var subscription = Subscription([Item(MonthlyPrice, Now.AddDays(-1), Now.AddDays(29))]);
+        subscription["status"] = "trialing";
+        subscription["trial_start"] = Now.AddDays(-1).ToUnixTimeSeconds();
+        subscription["trial_end"] = Now.AddDays(6).ToUnixTimeSeconds();
+        using var fixture = await CreateAsync(subscription);
+        fixture.Db.SubscriptionEntitlements.Remove(await fixture.Db.SubscriptionEntitlements.SingleAsync());
+        await fixture.Db.SaveChangesAsync();
+        var eventObject = SubscriptionEvent(fixture, "checkout.session.completed");
+        eventObject["payment_status"] = "no_payment_required";
+
+        await SendEventAsync(fixture, "checkout.session.completed", "evt_zerotrial", eventObject);
+
+        var entitlement = await fixture.Db.SubscriptionEntitlements.SingleAsync();
+        Assert.Equal(Now.AddDays(6), entitlement.EndsAtUtc);
+        Assert.Equal(fixture.UserId, entitlement.UserId);
+        Assert.False(entitlement.IsRevoked);
     }
 
     private static async Task<Fixture> CreateAsync(
-        Dictionary<string, object> subscription, string canonicalCustomerId = "cus_synthetic_period")
+        Dictionary<string, object> subscription, string canonicalCustomerId = "cus_synthetic_period",
+        Dictionary<string, object>[]? currentSubscriptions = null)
     {
         var userId = Guid.NewGuid();
         var db = new FullWorthDbContext(new DbContextOptionsBuilder<FullWorthDbContext>()
@@ -509,7 +615,7 @@ public sealed class StripeSubscriptionItemPeriodTests
                 data = new[] { new { id = canonicalCustomerId, metadata =
                     new Dictionary<string, string> { ["billwatch_user_id"] = userId.ToString("D") } } }
             }),
-            "/v1/subscriptions" => JsonSerializer.Serialize(new { data = new[] { subscription } }),
+            "/v1/subscriptions" => JsonSerializer.Serialize(new { data = currentSubscriptions ?? [subscription] }),
             "/v1/subscriptions/sub_synthetic_period" => JsonSerializer.Serialize(subscription),
             _ => throw new InvalidOperationException("Unexpected provider request.")
             };

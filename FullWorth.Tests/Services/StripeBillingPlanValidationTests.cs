@@ -228,6 +228,14 @@ public sealed class StripeBillingPlanValidationTests
         var periodEnd = DateTimeOffset.UtcNow.AddDays(30).ToUnixTimeSeconds();
 
         var providerCalls = 0;
+        var currentSubscription = new
+        {
+            id = "sub_test",
+            customer = "cus_test",
+            status = "canceled",
+            current_period_end = periodEnd,
+            items = new { data = new[] { new { price = new { id = MonthlyPriceId } } } }
+        };
 
         using var service = CreateService(
             request =>
@@ -251,25 +259,13 @@ public sealed class StripeBillingPlanValidationTests
                                 }
                             }
                         }),
-                    "/v1/subscriptions" =>
-                        JsonSerializer.Serialize(new
-                        {
-                            data = new[]
-                            {
-                                new
-                                {
-                                    status = "canceled",
-                                    current_period_end = periodEnd,
-                                    items = new
-                                    {
-                                        data = new[]
-                                        {
-                                            new { price = new { id = MonthlyPriceId } }
-                                        }
-                                    }
-                                }
-                            }
-                        }),
+                    "/v1/subscriptions/sub_test" => JsonSerializer.Serialize(currentSubscription),
+                    "/v1/customers/cus_test" => JsonSerializer.Serialize(new
+                    {
+                        id = "cus_test",
+                        metadata = new { billwatch_user_id = userId.ToString("D") }
+                    }),
+                    "/v1/subscriptions" => JsonSerializer.Serialize(new { data = new[] { currentSubscription } }),
                     _ => throw new InvalidOperationException(
                         "Unexpected Stripe request.")
                 };
@@ -301,6 +297,8 @@ public sealed class StripeBillingPlanValidationTests
             {
                 @object = new
                 {
+                    id = "sub_test",
+                    customer = "cus_test",
                     status = "active",
                     metadata = new Dictionary<string, string>
                     {
@@ -323,7 +321,7 @@ public sealed class StripeBillingPlanValidationTests
 
         var entitlement = await service.Db.SubscriptionEntitlements.SingleAsync();
         Assert.True(entitlement.IsRevoked);
-        Assert.Equal(2, providerCalls);
+        Assert.Equal(4, providerCalls);
         Assert.Single(await service.Db.StripeWebhookEvents.ToListAsync());
     }
 

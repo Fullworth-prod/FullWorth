@@ -8,6 +8,9 @@ password_file="${BILLWATCH_SUBSCRIPTION_SMOKE_PASSWORD_FILE:-}"
 expected_active="${BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_ACTIVE:-skip}"
 expected_paid="${BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_PAID:-skip}"
 expected_provider_status="${BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_PROVIDER_STATUS:-skip}"
+expected_trial_days="${BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_TRIAL_DAYS:-skip}"
+expected_billing_interval="${BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_BILLING_INTERVAL:-skip}"
+expected_cancel_at_period_end="${BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_CANCEL_AT_PERIOD_END:-skip}"
 allow_checkout="${BILLWATCH_SUBSCRIPTION_SMOKE_ALLOW_CHECKOUT:-false}"
 checkout_interval="${BILLWATCH_SUBSCRIPTION_SMOKE_CHECKOUT_INTERVAL:-monthly}"
 allow_portal="${BILLWATCH_SUBSCRIPTION_SMOKE_ALLOW_PORTAL:-false}"
@@ -99,9 +102,26 @@ assert_no_sensitive_fields()
 
 require_boolean_or_skip "$expected_active" "BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_ACTIVE"
 require_boolean_or_skip "$expected_paid" "BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_PAID"
+require_boolean_or_skip "$expected_cancel_at_period_end" "BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_CANCEL_AT_PERIOD_END"
+
+case "$expected_trial_days" in
+    0|7|skip) ;;
+    *) fail "BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_TRIAL_DAYS must be 0, 7, or skip." 64 ;;
+esac
+case "$expected_billing_interval" in
+    monthly|yearly|skip) ;;
+    *) fail "BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_BILLING_INTERVAL must be monthly, yearly, or skip." 64 ;;
+esac
 require_boolean "$allow_checkout" "BILLWATCH_SUBSCRIPTION_SMOKE_ALLOW_CHECKOUT"
 require_boolean "$allow_portal" "BILLWATCH_SUBSCRIPTION_SMOKE_ALLOW_PORTAL"
 require_boolean "$allow_sync" "BILLWATCH_SUBSCRIPTION_SMOKE_ALLOW_SYNC"
+if [ "$allow_checkout" = true ] && [ "$expected_trial_days" = skip ]; then
+    fail "Controlled Checkout requires an explicit BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_TRIAL_DAYS=0 or 7." 64
+fi
+if [ "$expected_trial_days" != skip ]; then
+    command -v jq >/dev/null 2>&1 ||
+        fail "jq is required for exact subscription plan acceptance checks." 64
+fi
 
 case "$checkout_interval" in
     monthly|yearly) ;;
@@ -215,6 +235,8 @@ assert_subscription_expectations()
     paid="$(json_boolean isPaid "$file")"
     billing_available="$(json_boolean billingAvailable "$file")"
     provider_status="$(json_string providerStatus "$file")"
+    billing_interval="$(json_string billingInterval "$file")"
+    cancel_at_period_end="$(json_boolean cancelAtPeriodEnd "$file")"
 
     [ -n "$active" ] ||
         fail "Subscription status response did not contain isActive." 70
@@ -234,6 +256,15 @@ assert_subscription_expectations()
     if [ "$expected_provider_status" != "skip" ] &&
        [ "$provider_status" != "$expected_provider_status" ]; then
         fail "Subscription provider-status expectation failed." 69
+    fi
+
+    if [ "$expected_billing_interval" != skip ] &&
+       [ "$billing_interval" != "$expected_billing_interval" ]; then
+        fail "Subscription billing-interval expectation failed." 69
+    fi
+    if [ "$expected_cancel_at_period_end" != skip ] &&
+       [ "$cancel_at_period_end" != "$expected_cancel_at_period_end" ]; then
+        fail "Subscription cancellation expectation failed." 69
     fi
 
     printf 'PASS subscription status (active=%s paid=%s billingAvailable=%s)\n' \
@@ -265,9 +296,32 @@ fi
 
 printf '%s\n' 'PASS subscription plans response'
 
+if [ "$expected_trial_days" != skip ]; then
+    # Parse structured JSON rather than matching a price or trial value
+    # anywhere in the response. Reject duplicate/missing plans, wrong amounts,
+    # missing trial metadata, or currency drift before creating a session.
+    if ! jq -e --argjson days "$expected_trial_days" '
+        type == "array" and length == 2 and
+        (sort_by(.billingInterval) |
+         .[0] as $monthly | .[1] as $yearly |
+         $monthly.billingInterval == "monthly" and
+         $monthly.unitAmount == 999 and
+         ($monthly.currency | ascii_upcase) == "USD" and
+         $monthly.trialDays == $days and
+         $yearly.billingInterval == "yearly" and
+         $yearly.unitAmount == 9999 and
+         ($yearly.currency | ascii_upcase) == "USD" and
+         $yearly.trialDays == $days)
+    ' "$plans_response" >/dev/null 2>&1
+    then
+        fail "Approved USD monthly/yearly pricing or trial-duration expectation failed." 69
+    fi
+    printf 'PASS approved catalog and trial eligibility (%s days)\n' "$expected_trial_days"
+fi
+
 if [ "$allow_checkout" = "true" ]; then
     checkout_payload="$work_directory/checkout.json"
-    printf '{"billingInterval":"%s"}' "$checkout_interval" > "$checkout_payload"
+    printf '{"billingInterval":"%s","expectedTrialDays":%s}' "$checkout_interval" "$expected_trial_days" > "$checkout_payload"
     chmod 600 "$checkout_payload"
 
     checkout_code="$(

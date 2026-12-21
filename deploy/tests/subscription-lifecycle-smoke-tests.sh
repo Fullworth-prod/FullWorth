@@ -26,6 +26,7 @@ set -eu
 
 output=""
 url=""
+payload=""
 
 while [ "$#" -gt 0 ]
 do
@@ -34,7 +35,11 @@ do
             output="$2"
             shift 2
             ;;
-        --write-out|--request|--header|--data-binary|--config)
+        --data-binary)
+            payload="$2"
+            shift 2
+            ;;
+        --write-out|--request|--header|--config)
             shift 2
             ;;
         --silent|--show-error)
@@ -57,9 +62,15 @@ case "$url" in
         printf '%s' '{"accessToken":"test-access-token"}' > "$output"
         ;;
     */api/subscription/plans)
-        printf '%s' '[{"billingInterval":"monthly","unitAmount":999,"currency":"usd"},{"billingInterval":"yearly","unitAmount":9999,"currency":"usd"}]' > "$output"
+        printf '%s' "${BILLWATCH_TEST_PLANS_JSON:-}" > "$output"
+        if [ ! -s "$output" ]; then
+            printf '%s' '[{"billingInterval":"monthly","unitAmount":999,"currency":"USD","trialDays":0},{"billingInterval":"yearly","unitAmount":9999,"currency":"USD","trialDays":0}]' > "$output"
+        fi
         ;;
     */api/subscription/checkout)
+        # Only capture checkout form data in the test log, never login payloads.
+        cat "${payload#@}" >> "$BILLWATCH_TEST_CURL_LOG"
+        printf '\n' >> "$BILLWATCH_TEST_CURL_LOG"
         printf '{"url":"%s"}' "${BILLWATCH_TEST_CHECKOUT_URL:-https://checkout.stripe.com/c/pay/billwatch-test}" > "$output"
         ;;
     */api/subscription/billing-portal)
@@ -69,7 +80,10 @@ case "$url" in
         printf '%s' '{"succeeded":true}' > "$output"
         ;;
     */api/subscription)
-        printf '%s' '{"isActive":false,"tier":null,"startsAtUtc":null,"endsAtUtc":null,"source":null,"billingAvailable":true,"isPaid":false,"billingInterval":null,"cancelAtPeriodEnd":false,"providerStatus":null}' > "$output"
+        printf '%s' "${BILLWATCH_TEST_STATUS_JSON:-}" > "$output"
+        if [ ! -s "$output" ]; then
+            printf '%s' '{"isActive":false,"tier":null,"startsAtUtc":null,"endsAtUtc":null,"source":null,"billingAvailable":true,"isPaid":false,"billingInterval":null,"cancelAtPeriodEnd":false,"providerStatus":null}' > "$output"
+        fi
         ;;
     *)
         printf '%s' '{}' > "$output"
@@ -119,6 +133,7 @@ BILLWATCH_SUBSCRIPTION_SMOKE_EMAIL="subscription-smoke@fullworth.local" \
 BILLWATCH_SUBSCRIPTION_SMOKE_PASSWORD_FILE="$password_file" \
 BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_ACTIVE=false \
 BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_PAID=false \
+BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_TRIAL_DAYS=0 \
 BILLWATCH_SUBSCRIPTION_SMOKE_ALLOW_CHECKOUT=true \
 BILLWATCH_SUBSCRIPTION_SMOKE_ALLOW_PORTAL=true \
 BILLWATCH_SUBSCRIPTION_SMOKE_ALLOW_SYNC=true \
@@ -137,9 +152,58 @@ if PATH="$fake_bin:$PATH" \
    BILLWATCH_TEST_CHECKOUT_URL="https://evil.example.test/session" \
    BILLWATCH_SUBSCRIPTION_SMOKE_EMAIL="subscription-smoke@fullworth.local" \
    BILLWATCH_SUBSCRIPTION_SMOKE_PASSWORD_FILE="$password_file" \
+   BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_TRIAL_DAYS=0 \
    BILLWATCH_SUBSCRIPTION_SMOKE_ALLOW_CHECKOUT=true \
    sh "$script" https://fullworth.test >/dev/null 2>&1; then
     fail "checkout probe accepted a non-Stripe redirect host"
+fi
+
+: > "$curl_log"
+if BILLWATCH_SUBSCRIPTION_SMOKE_ALLOW_CHECKOUT=true run_smoke >/dev/null 2>&1; then
+    fail "checkout accepted an unspecified trial duration"
+fi
+[ ! -s "$curl_log" ] || fail "missing trial duration should fail before authentication"
+
+trial_catalog='[{"billingInterval":"monthly","unitAmount":999,"currency":"USD","trialDays":7},{"billingInterval":"yearly","unitAmount":9999,"currency":"USD","trialDays":7}]'
+for interval in monthly yearly
+do
+    : > "$curl_log"
+    BILLWATCH_TEST_PLANS_JSON="$trial_catalog" \
+    BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_TRIAL_DAYS=7 \
+    BILLWATCH_SUBSCRIPTION_SMOKE_ALLOW_CHECKOUT=true \
+    BILLWATCH_SUBSCRIPTION_SMOKE_CHECKOUT_INTERVAL="$interval" \
+    run_smoke >/dev/null || fail "approved $interval trial checkout failed"
+    grep -Fq "{\"billingInterval\":\"$interval\",\"expectedTrialDays\":7}" "$curl_log" ||
+        fail "Checkout payload did not bind the approved trial expectation"
+done
+
+for catalog in \
+    '[{"billingInterval":"monthly","unitAmount":1099,"currency":"USD","trialDays":7},{"billingInterval":"yearly","unitAmount":9999,"currency":"USD","trialDays":7}]' \
+    '[{"billingInterval":"monthly","unitAmount":999,"currency":"USD","trialDays":7},{"billingInterval":"yearly","unitAmount":9999,"currency":"USD","trialDays":0}]' \
+    '[{"billingInterval":"monthly","unitAmount":999,"currency":"USD","trialDays":7},{"billingInterval":"monthly","unitAmount":999,"currency":"USD","trialDays":7}]' \
+    '[{"billingInterval":"monthly","unitAmount":999,"currency":"CAD","trialDays":7},{"billingInterval":"yearly","unitAmount":9999,"currency":"USD","trialDays":7}]' \
+    '[{"billingInterval":"monthly","unitAmount":999,"currency":"USD"},{"billingInterval":"yearly","unitAmount":9999,"currency":"USD","trialDays":7}]'
+do
+    : > "$curl_log"
+    if BILLWATCH_TEST_PLANS_JSON="$catalog" \
+       BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_TRIAL_DAYS=7 \
+       BILLWATCH_SUBSCRIPTION_SMOKE_ALLOW_CHECKOUT=true \
+       run_smoke >/dev/null 2>&1; then
+        fail "invalid trial catalog passed acceptance checks"
+    fi
+    if grep -q '/api/subscription/checkout$' "$curl_log"; then
+        fail "wrong catalog reached Stripe checkout mutation"
+    fi
+done
+
+BILLWATCH_TEST_STATUS_JSON='{"isActive":false,"isPaid":false,"billingAvailable":true,"billingInterval":"yearly","cancelAtPeriodEnd":true,"providerStatus":"trialing"}' \
+BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_BILLING_INTERVAL=yearly \
+BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_CANCEL_AT_PERIOD_END=true \
+BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_PROVIDER_STATUS=trialing \
+run_smoke >/dev/null || fail "matching cancellation and interval expectations failed"
+
+if BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_CANCEL_AT_PERIOD_END=true run_smoke >/dev/null 2>&1; then
+    fail "incorrect cancellation state passed acceptance checks"
 fi
 
 if PATH="$fake_bin:$PATH" \

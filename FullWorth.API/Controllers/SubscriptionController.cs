@@ -85,7 +85,8 @@ public sealed class SubscriptionController(
                 isPaid,
                 providerState?.BillingInterval,
                 providerState?.CancelAtPeriodEnd ?? false,
-                providerState?.Status));
+                providerState?.Status,
+                providerState?.PreservePaidThrough == true));
     }
 
     [HttpGet("plans")]
@@ -459,4 +460,5 @@ public sealed record SubscriptionStatusResponse(
     bool IsPaid,
     string? BillingInterval,
     bool CancelAtPeriodEnd,
-    string? ProviderStatus);
+    string? ProviderStatus,
+    bool PaymentRecoveryRequired = false);

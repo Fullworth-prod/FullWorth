@@ -136,11 +136,14 @@ public sealed class StripeCheckoutCohortTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task PastDueSubscriberCanRecoverBillingWithoutStartingAnotherCheckout(bool canStartCheckout)
+    [InlineData(false, "past_due")]
+    [InlineData(true, "past_due")]
+    [InlineData(false, "active")]
+    [InlineData(true, "active")]
+    public async Task UnsettledSubscriberCanRecoverBillingWithoutStartingAnotherCheckout(
+        bool canStartCheckout, string providerStatus)
     {
-        using var stripe = new TestStripe { SubscriptionStatus = "past_due" };
+        using var stripe = new TestStripe { SubscriptionStatus = providerStatus, InvoiceStatus = "open" };
         await using var api = FullWorthApiFactory.WithStripeBilling();
         await using var factory = api.WithWebHostBuilder(builder =>
             builder.ConfigureTestServices(services => services.AddSingleton<IHttpClientFactory>(stripe)));
@@ -179,7 +182,8 @@ public sealed class StripeCheckoutCohortTests
         Assert.False(status.IsActive);
         Assert.False(status.IsPaid);
         Assert.True(status.BillingAvailable);
-        Assert.Equal("past_due", status.ProviderStatus);
+        Assert.Equal(providerStatus, status.ProviderStatus);
+        Assert.True(status.PaymentRecoveryRequired);
 
         using var checkout = await client.PostAsJsonAsync(
             "/api/subscription/checkout",
@@ -309,6 +313,7 @@ public sealed class StripeCheckoutCohortTests
 
         public Guid UserId { get; set; }
         public string? SubscriptionStatus { get; init; }
+        public string InvoiceStatus { get; init; } = "paid";
         public string TrialConfigurationState { get; init; } = "card_only";
         public int Requests { get; private set; }
         public int CheckoutRequests { get; private set; }
@@ -346,6 +351,7 @@ public sealed class StripeCheckoutCohortTests
                         new
                         {
                             status,
+                            latest_invoice = new { status = InvoiceStatus },
                             current_period_end = DateTimeOffset.UtcNow.AddDays(29).ToUnixTimeSeconds(),
                             items = new { data = new[] { new { price = new { id = "price_billwatch_monthly_test" } } } }
                         }

@@ -173,6 +173,7 @@
             </div>
         </div>
 
+        <p>@L["Before deleting your account, resolve any open checkout or outstanding payment and cancel automatic renewal."] <a href="/app/subscription">@L["Manage billing"]</a></p>
         <p>@L["Account deletion attempts to revoke active bank connections first. If FullWorth cannot safely revoke one of them, deletion stops rather than claiming your account was removed."]</p>
 
         <div class="delete-consequences">
@@ -540,6 +541,16 @@
                 StringComparison.OrdinalIgnoreCase))
         {
             return L["Staff roles must be removed through the authorized admin workflow before this account can be deleted."];
+        }
+
+        if (message.Contains("Billing must be resolved before account deletion", StringComparison.OrdinalIgnoreCase))
+        {
+            return L["Your account was not deleted. Resolve any open checkout or outstanding payment and cancel automatic renewal in Manage billing before trying again."];
+        }
+
+        if (message.Contains("Billing safety could not be verified", StringComparison.OrdinalIgnoreCase))
+        {
+            return L["FullWorth could not verify billing safety, so your account was not deleted. Try again shortly or contact support."];
         }
 
         if (message.Contains(

@@ -1,9 +1,15 @@
 // Privacy requests are explicit and never automatically replayed.
 const unknownPrivacyResult = "FullWorth could not confirm this privacy request.";
 const deletionFailures = new Map([
-    [409, ["FullWorth staff accounts cannot be self-deleted while privileged roles are assigned. Remove the staff roles through the authorized admin workflow first.", "Staff accounts cannot be self-deleted."]],
-    [503, ["FullWorth could not safely finish deleting your account because a bank connection could not be revoked. Your FullWorth account was not deleted. Try again shortly.", "A bank connection could not be revoked."]],
-    [500, ["FullWorth could not securely prepare stored statement files for deletion. Your FullWorth account was not deleted. Try again.", "Stored statement preparation failed; account was not deleted."]]
+    [409, [
+        ["FullWorth staff accounts cannot be self-deleted while privileged roles are assigned. Remove the staff roles through the authorized admin workflow first.", "Staff accounts cannot be self-deleted."],
+        ["FullWorth cannot safely delete this account while billing is unresolved. Resolve billing first. Your FullWorth account was not deleted.", "Billing must be resolved before account deletion."]
+    ]],
+    [503, [
+        ["FullWorth could not safely finish deleting your account because a bank connection could not be revoked. Your FullWorth account was not deleted. Try again shortly.", "A bank connection could not be revoked."],
+        ["FullWorth could not verify billing safety. Your FullWorth account was not deleted. Try again or contact support.", "Billing safety could not be verified; account was not deleted."]
+    ]],
+    [500, [["FullWorth could not securely prepare stored statement files for deletion. Your FullWorth account was not deleted. Try again.", "Stored statement preparation failed; account was not deleted."]]]
 ]);
 
 export async function privacyError(response, operation) {
@@ -37,9 +43,10 @@ export async function privacyError(response, operation) {
         return "FullWorth session expired.";
     }
     if (deletionFailure && type === "application/json" && payload &&
-        Object.keys(payload).length === 1 && typeof payload.message === "string" &&
-        message === deletionFailure[0])
-        return deletionFailure[1];
+        Object.keys(payload).length === 1 && typeof payload.message === "string") {
+        const exactReceipt = deletionFailure.find(([expected]) => message === expected);
+        if (exactReceipt) return exactReceipt[1];
+    }
     return unknownPrivacyResult;
 }
 

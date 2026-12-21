@@ -129,7 +129,7 @@
                         @L["Continue to FullWorth"]
                     </a>
 
-                    @if (_status.IsPaid && _status.BillingAvailable && !PaymentPastDue)
+                    @if (_status.IsPaid && _status.BillingAvailable && !PaymentRecoveryRequired)
                     {
                         <button class="subscription-action"
                                 disabled="@(_working || _reading || _redemptionUncertain)"
@@ -141,12 +141,12 @@
             </section>
         }
 
-        @if (PaymentPastDue)
+        @if (PaymentRecoveryRequired)
         {
             <section class="subscription-card" role="status">
                 <div class="subscription-notice warning">
-                    <strong>@L["Subscription payment past due"]</strong>
-                    <span>@L["Open billing to update your payment method or pay the outstanding invoice."]</span>
+                    <strong>@(ProviderPastDue ? L["Subscription payment past due"] : L["Subscription payment pending"])</strong>
+                    <span>@(ProviderPastDue ? L["Open billing to update your payment method or pay the outstanding invoice."] : L["Your renewal has not settled yet. Manage billing to check your invoice or payment method."])</span>
                 </div>
                 <button type="button" class="subscription-action"
                         disabled="@(_working || _reading || _redemptionUncertain)"
@@ -319,9 +319,13 @@
         _status is { IsActive: true, IsPaid: true, Source: "Paid" } &&
         string.Equals(_status.ProviderStatus, "trialing", StringComparison.OrdinalIgnoreCase);
 
-    private bool PaymentPastDue =>
+    private bool ProviderPastDue =>
+        string.Equals(_status?.ProviderStatus, "past_due", StringComparison.OrdinalIgnoreCase);
+
+    // Keep the past_due fallback for rolling upgrades against older API versions.
+    private bool PaymentRecoveryRequired =>
         _status is { BillingAvailable: true } &&
-        string.Equals(_status.ProviderStatus, "past_due", StringComparison.OrdinalIgnoreCase);
+        (_status.PaymentRecoveryRequired || ProviderPastDue);
 
     private bool YearlyOffersSavings
     {
@@ -393,7 +397,7 @@
                 SetMessage(status.IsActive ? L["Your FullWorth access is active."]
                     : L["Current access was checked. Review it before redeeming a key again."], status.IsActive);
             }
-            if (status.BillingAvailable && !status.IsActive && !PaymentPastDue) await LoadPlansAsync();
+            if (status.BillingAvailable && !status.IsActive && !PaymentRecoveryRequired) await LoadPlansAsync();
             else { _plans.Clear(); _plansLoadFailed = false; }
         }
         catch (JSException)
@@ -405,7 +409,7 @@
 
     private async Task LoadPlansAsync()
     {
-        if (_plansLoading || _disposed || _module is null || PaymentPastDue ||
+        if (_plansLoading || _disposed || _module is null || PaymentRecoveryRequired ||
             _status is not { BillingAvailable: true, IsActive: false }) return;
         _plansLoading = true;
         _plansLoadFailed = false;
@@ -425,7 +429,7 @@
     private async Task StartCheckoutAsync(string billingInterval, int trialDays)
     {
         if (_disposed || _working || _reading || _redemptionUncertain || _statusLoadFailed || _module is null ||
-            PaymentPastDue || _status is not { BillingAvailable: true, IsActive: false } ||
+            PaymentRecoveryRequired || _status is not { BillingAvailable: true, IsActive: false } ||
             !_plans.Any(plan => string.Equals(plan.BillingInterval, billingInterval, StringComparison.Ordinal))) return;
         _operation = SubscriptionOperation.Checkout;
         _message = null;
@@ -441,7 +445,7 @@
     private async Task OpenBillingPortalAsync()
     {
         if (_disposed || _working || _reading || _redemptionUncertain || _statusLoadFailed || _module is null ||
-            (!PaymentPastDue && _status is not { IsActive: true, IsPaid: true, BillingAvailable: true })) return;
+            (!PaymentRecoveryRequired && _status is not { IsActive: true, IsPaid: true, BillingAvailable: true })) return;
         _operation = SubscriptionOperation.BillingPortal;
         _message = null;
         try { await _module.InvokeVoidAsync("openBillingPortal"); }
@@ -547,6 +551,7 @@
         [System.Text.Json.Serialization.JsonRequired]
         public bool CancelAtPeriodEnd { get; set; }
         public string? ProviderStatus { get; set; }
+        public bool PaymentRecoveryRequired { get; set; }
     }
 
     private sealed class SubscriptionPlan

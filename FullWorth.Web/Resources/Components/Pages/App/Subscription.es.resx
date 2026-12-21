@@ -53,6 +53,8 @@
   <data name="Opening…" xml:space="preserve"><value>Abriendo…</value></data>
   <data name="Manage billing" xml:space="preserve"><value>Gestionar facturación</value></data>
   <data name="Subscription payment past due" xml:space="preserve"><value>Pago de suscripción vencido</value></data>
+  <data name="Subscription payment pending" xml:space="preserve"><value>Pago de suscripción pendiente</value></data>
+  <data name="Your renewal has not settled yet. Manage billing to check your invoice or payment method." xml:space="preserve"><value>El pago de tu renovación aún no se ha completado. Gestiona la facturación para consultar tu factura o método de pago.</value></data>
   <data name="Open billing to update your payment method or pay the outstanding invoice." xml:space="preserve"><value>Abre la facturación para actualizar tu método de pago o pagar la factura pendiente.</value></data>
   <data name="Simple pricing" xml:space="preserve"><value>Precios sencillos</value></data>
   <data name="Choose how you want to pay" xml:space="preserve"><value>Elige cómo quieres pagar</value></data>

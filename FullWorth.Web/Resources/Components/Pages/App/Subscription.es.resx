@@ -52,6 +52,10 @@
   <data name="Your paid plan will not renew after the current billing period." xml:space="preserve"><value>Tu plan de pago no se renovará al finalizar el período de facturación actual.</value></data>
   <data name="Opening…" xml:space="preserve"><value>Abriendo…</value></data>
   <data name="Manage billing" xml:space="preserve"><value>Gestionar facturación</value></data>
+  <data name="Subscription payment past due" xml:space="preserve"><value>Pago de suscripción vencido</value></data>
+  <data name="Subscription payment pending" xml:space="preserve"><value>Pago de suscripción pendiente</value></data>
+  <data name="Your renewal has not settled yet. Manage billing to check your invoice or payment method." xml:space="preserve"><value>El pago de tu renovación aún no se ha completado. Gestiona la facturación para consultar tu factura o método de pago.</value></data>
+  <data name="Open billing to update your payment method or pay the outstanding invoice." xml:space="preserve"><value>Abre la facturación para actualizar tu método de pago o pagar la factura pendiente.</value></data>
   <data name="Simple pricing" xml:space="preserve"><value>Precios sencillos</value></data>
   <data name="Choose how you want to pay" xml:space="preserve"><value>Elige cómo quieres pagar</value></data>
   <data name="Choose a billing interval. Review the final price and renewal terms in secure checkout before paying." xml:space="preserve"><value>Elige un intervalo de facturación. Revisa el precio final y las condiciones de renovación en el proceso de pago seguro antes de pagar.</value></data>
@@ -89,4 +93,12 @@
   <data name="FullWorth could not start secure checkout." xml:space="preserve"><value>FullWorth no pudo iniciar el proceso de pago seguro.</value></data>
   <data name="FullWorth could not open subscription management." xml:space="preserve"><value>FullWorth no pudo abrir la gestión de suscripciones.</value></data>
   <data name="Not applicable" xml:space="preserve"><value>No aplicable</value></data>
+  <data name="7-day free trial" xml:space="preserve"><value>Prueba gratuita de 7 días</value></data>
+  <data name="Trial ends" xml:space="preserve"><value>Fin de la prueba</value></data>
+  <data name="Your free trial is active." xml:space="preserve"><value>Tu prueba gratuita está activa.</value></data>
+  <data name="Your selected plan renews automatically at the end of the trial. Manage billing to cancel before then." xml:space="preserve"><value>Tu plan seleccionado se renueva automáticamente al finalizar la prueba. Gestiona la facturación para cancelar antes de esa fecha.</value></data>
+  <data name="Your free trial will end without renewing." xml:space="preserve"><value>Tu prueba gratuita terminará sin renovarse.</value></data>
+  <data name="7 days free, then {0} per {1} until canceled. Payment method required. Cancel before your trial ends to avoid a charge." xml:space="preserve"><value>7 días gratis, después {0} por {1} hasta cancelar. Se requiere un método de pago. Cancela antes de que termine la prueba para evitar un cargo.</value></data>
+  <data name="Start 7-day free trial" xml:space="preserve"><value>Iniciar prueba gratuita de 7 días</value></data>
+  <data name="Subscription access" xml:space="preserve"><value>Acceso por suscripción</value></data>
 </root>

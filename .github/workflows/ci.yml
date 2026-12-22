@@ -454,6 +454,7 @@ jobs:
           sh deploy/tests/authenticated-api-smoke-tests.sh
           sh deploy/tests/internal-beta0-tests.sh
           sh deploy/tests/subscription-rollout-preflight-tests.sh
+          sh deploy/tests/stripe-sandbox-trial-lifecycle-tests.sh
 
       - name: Validate local AI evaluation runtime
         if: steps.container_changes.outputs.required == 'true'

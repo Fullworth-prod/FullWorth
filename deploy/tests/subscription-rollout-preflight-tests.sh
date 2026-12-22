@@ -46,6 +46,43 @@ write_valid_env
 sed -i 's/^STRIPE_SECRET_KEY=sk_test_/STRIPE_SECRET_KEY=rk_test_/' "$env_file"
 run_preflight >/dev/null || fail "valid restricted Stripe API key was rejected"
 
+write_valid_env
+sed -i 's/^STRIPE_SECRET_KEY=sk_test_/STRIPE_SECRET_KEY=rk_live_/' "$env_file"
+if run_preflight >/dev/null 2>&1; then
+    fail "default test-mode preflight accepted a live key"
+fi
+if ! BILLWATCH_SUBSCRIPTION_ROLLOUT_EXPECTED_STRIPE_MODE=live run_preflight >/dev/null; then
+    fail "explicit live-mode syntax check rejected a live fixture key"
+fi
+write_valid_env
+if BILLWATCH_SUBSCRIPTION_ROLLOUT_EXPECTED_STRIPE_MODE=live run_preflight >/dev/null 2>&1; then
+    fail "live-mode preflight accepted a test key"
+fi
+
+write_valid_env
+printf '%s\n' 'BILLWATCH_SUBSCRIPTION_ENFORCEMENT_ENABLED=false' >> "$env_file"
+if run_preflight >/dev/null 2>&1; then
+    fail "preflight accepted a repeated protected setting"
+fi
+
+write_valid_env
+sed -i 's/^STRIPE_YEARLY_PRICE_ID=.*/STRIPE_YEARLY_PRICE_ID=price_monthly_billwatch_fixture/' "$env_file"
+if run_preflight >/dev/null 2>&1; then
+    fail "preflight accepted identical monthly and yearly price IDs"
+fi
+
+write_valid_env
+printf '%s\n' 'BILLWATCH_STRIPE_FREE_TRIAL_ENABLED=true' >> "$env_file"
+if run_preflight >/dev/null 2>&1; then
+    fail "preflight accepted free trials without a payment method configuration"
+fi
+printf '%s\n' 'STRIPE_FREE_TRIAL_PAYMENT_METHOD_CONFIGURATION_ID=price_invalid' >> "$env_file"
+if run_preflight >/dev/null 2>&1; then
+    fail "preflight accepted an invalid payment method configuration ID"
+fi
+sed -i 's/^STRIPE_FREE_TRIAL_PAYMENT_METHOD_CONFIGURATION_ID=.*/STRIPE_FREE_TRIAL_PAYMENT_METHOD_CONFIGURATION_ID=pmc_trialtest/' "$env_file"
+run_preflight >/dev/null || fail "preflight rejected a correctly shaped trial payment configuration"
+
 grep -q '^BILLWATCH_SUBSCRIPTION_ENFORCEMENT_ENABLED=false$' "$env_file" ||
     fail "preflight mutated subscription enforcement"
 

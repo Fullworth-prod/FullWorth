@@ -4,7 +4,7 @@
 
 <button class="theme-toggle"
         type="button"
-        disabled="@(_themeModule is null)"
+        disabled="@_busy"
         @onclick="ToggleThemeAsync"
         aria-label="@ButtonLabel"
         title="@ButtonLabel">
@@ -18,6 +18,7 @@
 @code {
     private IJSObjectReference? _themeModule;
     private bool _isDark = true;
+    private bool _busy = true;
 
     private string ButtonLabel =>
         _isDark
@@ -36,27 +37,41 @@
             return;
         }
 
-        _themeModule =
-            await JS.InvokeAsync<IJSObjectReference>(
-                "import",
-                "./js/theme.js");
-
-        _isDark =
-            await _themeModule.InvokeAsync<bool>(
-                "initializeTheme");
-
+        await UpdateThemeAsync(toggle: false);
         StateHasChanged();
     }
 
-    private async Task ToggleThemeAsync()
-    {
-        if (_themeModule is null)
-        {
-            return;
-        }
+    private Task ToggleThemeAsync() =>
+        _busy ? Task.CompletedTask : UpdateThemeAsync(toggle: true);
 
-        _isDark =
-            await _themeModule.InvokeAsync<bool>(
-                "toggleTheme");
+    private async Task UpdateThemeAsync(bool toggle)
+    {
+        _busy = true;
+        try
+        {
+            if (_themeModule is null)
+            {
+                var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/theme.js");
+                _isDark = await module.InvokeAsync<bool>("initializeTheme");
+                _themeModule = module;
+            }
+
+            if (toggle)
+            {
+                _isDark = await _themeModule.InvokeAsync<bool>("toggleTheme");
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+            // The browser has left the circuit.
+        }
+        catch (JSException)
+        {
+            // The bootstrapped theme stays visible and the user can retry.
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 }

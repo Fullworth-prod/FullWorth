@@ -104,17 +104,37 @@ export async function getSubscriptionPlans() {
     }), "FullWorth could not load paid subscription plans.");
 }
 
-export async function startCheckout(billingInterval) {
-    const result = await postJson(
-        "/bff/subscription/checkout",
-        { billingInterval },
-        "FullWorth could not start checkout.");
-
-    if (!result || typeof result.url !== "string" || !result.url.startsWith("https://")) {
-        throw new Error("FullWorth received an invalid checkout destination.");
+// FullWorth uses Stripe's standard hosted domains. Do not navigate to an
+// arbitrary HTTPS URL (or the other billing flow) supplied in a response.
+function stripeHostedDestination(value, expectedHost, message) {
+    if (typeof value !== "string" || value !== value.trim() ||
+        !value.startsWith("https://") || /[\\\s\u0000-\u001f\u007f]/.test(value)) {
+        throw new Error(message);
     }
 
-    window.location.assign(result.url);
+    let destination;
+    try {
+        destination = new URL(value);
+    } catch {
+        throw new Error(message);
+    }
+
+    if (destination.protocol !== "https:" || destination.hostname !== expectedHost ||
+        destination.port || destination.username || destination.password) {
+        throw new Error(message);
+    }
+
+    return destination.href;
+}
+
+export async function startCheckout(billingInterval, expectedTrialDays = null) {
+    const result = await postJson(
+        "/bff/subscription/checkout",
+        { billingInterval, expectedTrialDays },
+        "FullWorth could not start checkout.");
+
+    window.location.assign(stripeHostedDestination(result?.url, "checkout.stripe.com",
+        "FullWorth received an invalid checkout destination."));
 }
 
 export async function openBillingPortal() {
@@ -122,11 +142,8 @@ export async function openBillingPortal() {
         "/bff/subscription/billing-portal",
         "FullWorth could not open subscription management.");
 
-    if (!result || typeof result.url !== "string" || !result.url.startsWith("https://")) {
-        throw new Error("FullWorth received an invalid subscription management destination.");
-    }
-
-    window.location.assign(result.url);
+    window.location.assign(stripeHostedDestination(result?.url, "billing.stripe.com",
+        "FullWorth received an invalid subscription management destination."));
 }
 
 export async function syncPaidSubscription() {

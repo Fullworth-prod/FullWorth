@@ -10,13 +10,14 @@ export async function verifyAccountPageRecovery(page, outputDir) {
   const counts = new Map(), writes = [], failures = new Set(), malformed = new Set();
   let emailConfirmed = true;
   let displayName = "Synthetic profile", profileMode = "ok", statusMode = "ok", plansMode = "ok";
+  let providerStatus = null, trialDays = 0, paymentRecoveryRequired = false;
   let active = false, paid = false, billing = true, redeemMode = "lost", holdProfile, releaseProfile, holdCheckout, releaseCheckout;
   let releaseRead, holdRead = false;
   const security = () => ({ displayName, email: "synthetic-account@example.test", emailConfirmed,
     twoFactorEnabled: true, hasAuthenticatorKey: true, recoveryCodesLeft: 3 });
   const status = () => ({ isActive: active, tier: active ? "FullWorth" : null, startsAtUtc: null,
     endsAtUtc: null, source: active ? "Synthetic fixture" : null, billingAvailable: billing,
-    isPaid: paid, billingInterval: paid ? "monthly" : null, cancelAtPeriodEnd: false, providerStatus: null });
+    isPaid: paid, billingInterval: paid ? "monthly" : null, cancelAtPeriodEnd: false, providerStatus, paymentRecoveryRequired });
   const count = endpoint => counts.get(endpoint) || 0;
   const pattern = /\/bff\/(?:account\/(?:security(?:\/(?:profile|email(?:\/verification)?))?|preferences)|subscription(?:\/.*)?)$/;
   const handler = async route => {
@@ -67,8 +68,8 @@ export async function verifyAccountPageRecovery(page, outputDir) {
     if (endpoint === "/bff/subscription/plans")
       return route.fulfill(plansMode === "failed" ? { status: 503, json: {} }
         : { json: plansMode === "empty" ? [] : [
-          { billingInterval: "monthly", unitAmount: 900, currency: "USD" },
-          { billingInterval: "yearly", unitAmount: 9000, currency: "USD" }] });
+          { billingInterval: "monthly", unitAmount: 900, currency: "USD", trialDays },
+          { billingInterval: "yearly", unitAmount: 9000, currency: "USD", trialDays }] });
     throw new Error("Unexpected account fixture read: " + endpoint);
   };
   await page.route(pattern, handler);
@@ -319,6 +320,34 @@ export async function verifyAccountPageRecovery(page, outputDir) {
     await page.getByText("FullWorth could not open subscription management.", { exact: true }).waitFor();
     assert.equal(await button("Manage billing").isEnabled(), true); await checkNoCanary();
 
+    active = false; paid = false; providerStatus = "past_due";
+    const plansBeforeRecovery = count("/bff/subscription/plans");
+    const portalWritesBeforeRecovery = writes.filter(w => w.endpoint.endsWith("/billing-portal")).length;
+    await goto("/app/subscription");
+    await page.getByText("Subscription payment past due", { exact: true }).waitFor();
+    assert.equal(await button("Choose monthly").count(), 0);
+    assert.equal(await button("Retry paid plans").count(), 0);
+    assert.equal(count("/bff/subscription/plans"), plansBeforeRecovery);
+    await button("Manage billing").click();
+    await page.getByText("FullWorth could not open subscription management.", { exact: true }).waitFor();
+    assert.equal(writes.filter(w => w.endpoint.endsWith("/billing-portal")).length, portalWritesBeforeRecovery + 1);
+    await checkNoCanary();
+    // Stripe can still report active while the latest renewal invoice is
+    // open. No active local entitlement must not offer another checkout.
+    providerStatus = "active"; paymentRecoveryRequired = true;
+    const plansBeforePending = count("/bff/subscription/plans");
+    const pendingPortalWrites = writes.filter(w => w.endpoint.endsWith("/billing-portal")).length;
+    await goto("/app/subscription");
+    await page.getByText("Subscription payment pending", { exact: true }).waitFor();
+    assert.equal(await button("Choose monthly").count(), 0);
+    assert.equal(await button("Retry paid plans").count(), 0);
+    assert.equal(count("/bff/subscription/plans"), plansBeforePending);
+    await button("Manage billing").click();
+    await page.getByText("FullWorth could not open subscription management.", { exact: true }).waitFor();
+    assert.equal(writes.filter(w => w.endpoint.endsWith("/billing-portal")).length, pendingPortalWrites + 1);
+    await checkNoCanary();
+    providerStatus = null; paymentRecoveryRequired = false;
+
     statusMode = "malformed";
     await goto("/app/subscription"); await button("Retry access status").waitFor();
     assert.equal(await button("Manage billing").count(), 0);
@@ -379,6 +408,20 @@ export async function verifyAccountPageRecovery(page, outputDir) {
     await page.getByText("Checkout returned, but paid access is not confirmed yet. Refresh this page shortly.", { exact: true }).waitFor();
     assert.equal(writes.filter(w => w.endpoint.endsWith("/sync")).length, syncsBefore + 1);
     assert.equal(await page.locator(".subscription-toast.is-success").count(), 0);
+
+    // Trial offers must disclose the exact renewal and pass the displayed
+    // eligibility to the server, not assume a trial from a callback.
+    trialDays = 7;
+    await goto("/app/subscription");
+    await button("Start 7-day free trial").first().waitFor();
+    assert.equal(await button("Start 7-day free trial").count(), 2);
+    await page.getByText("7 days free, then $9.00 per month until canceled. Payment method required. Cancel before your trial ends to avoid a charge.", { exact: true }).waitFor();
+    await button("Start 7-day free trial").first().click();
+    await page.getByText("FullWorth could not start secure checkout.", { exact: true }).waitFor();
+    const trialCheckout = writes.filter(w => w.endpoint.endsWith("/checkout")).at(-1);
+    assert.equal(trialCheckout.body.expectedTrialDays, 7);
+    assert.equal(trialCheckout.body.billingInterval, "monthly");
+    trialDays = 0;
 
     // Reflow/translation captures of the actual failed-read surface.
     statusMode = "failed";

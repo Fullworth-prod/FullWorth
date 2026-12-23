@@ -81,6 +81,7 @@ export BILLWATCH_STATEMENT_SMOKE_ALLOW_UPLOAD=true
 # export BILLWATCH_PLAID_SMOKE_DISCONNECT_CONNECTION_ID='<disposable-guid>'
 
 # Optional Stripe mutation-bearing probes only when deliberately approved:
+# export BILLWATCH_SUBSCRIPTION_SMOKE_EXPECT_TRIAL_DAYS=7 # use 0 for a deliberately approved non-trial checkout
 # export BILLWATCH_SUBSCRIPTION_SMOKE_ALLOW_CHECKOUT=true
 # export BILLWATCH_SUBSCRIPTION_SMOKE_ALLOW_PORTAL=true
 # export BILLWATCH_SUBSCRIPTION_SMOKE_ALLOW_SYNC=true

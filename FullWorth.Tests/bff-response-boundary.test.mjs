@@ -246,13 +246,51 @@ test("subscription redirects only after a valid JSON checkout or portal response
         f.calls.push({ url, options });
         assert.equal(options.redirect, "error");
         return url === "/bff/antiforgery" ? json({ requestToken: "synthetic" })
-            : json({ url: "https://checkout.stripe.com/synthetic" });
+            : json({ url: url.endsWith("/billing-portal")
+                ? "https://billing.stripe.com/p/session/synthetic"
+                : "https://checkout.stripe.com/c/pay/synthetic#opaque" });
     };
-    await module.startCheckout("monthly");
+    await module.startCheckout("monthly", 7);
+    const checkout = f.calls.find(c => c.url === "/bff/subscription/checkout");
+    assert.deepEqual(JSON.parse(checkout.options.body), { billingInterval: "monthly", expectedTrialDays: 7 });
     await module.openBillingPortal();
-    assert.equal(f.navigations.length, 2);
+    assert.deepEqual(f.navigations, [
+        "https://checkout.stripe.com/c/pay/synthetic#opaque",
+        "https://billing.stripe.com/p/session/synthetic"
+    ]);
     assert.equal(f.calls.filter(c => c.url === "/bff/antiforgery").length, 1);
 });
+
+for (const [flow, host, opposite, redirect] of [
+    ["checkout", "checkout.stripe.com", "billing.stripe.com", m => m.startCheckout("monthly", 7)],
+    ["portal", "billing.stripe.com", "checkout.stripe.com", m => m.openBillingPortal()]
+]) {
+    const invalid = [
+        "https://example.test/fake",
+        "https://" + opposite + "/synthetic",
+        "https://" + host + ".example.test/path",
+        "https://" + host + "@example.test/path",
+        "https://synthetic@" + host + "/path",
+        "https://" + host + ":444/path",
+        "https://" + host + "./path",
+        "http://" + host + "/path",
+        " https://" + host + "/path",
+        "https://" + host + "/path\\other",
+        "https://" + host + "/path with space",
+        null,
+        {}
+    ];
+    for (const [index, value] of invalid.entries()) {
+        test(flow + " rejects untrusted hosted redirect " + index, async () => {
+            const f = fixture(), module = await client("subscription");
+            globalThis.fetch = async url => url === "/bff/antiforgery"
+                ? json({ requestToken: "synthetic" })
+                : json({ url: value });
+            await assert.rejects(redirect(module), /invalid .*destination/);
+            assert.deepEqual(f.navigations, []);
+        });
+    }
+}
 
 test("only latest-upload discovery accepts a genuine empty read", async () => {
     fixture();

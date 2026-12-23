@@ -287,7 +287,7 @@ public static class BffEndpointMappings
     }
 }
 
-public sealed record SubscriptionCheckoutRequest(string BillingInterval);
+public sealed record SubscriptionCheckoutRequest(string BillingInterval, int? ExpectedTrialDays = null);
 public sealed record SubscriptionRedemptionRequest(string AccessKey);
 public sealed record AccountExportBffRequest(string CurrentPassword, string? TwoFactorCode);
 public sealed record DeleteAccountBffRequest(string Confirmation, string CurrentPassword, string? TwoFactorCode);

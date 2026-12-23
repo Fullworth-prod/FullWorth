@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace FullWorth.API.Controllers;
 
@@ -22,7 +23,8 @@ public sealed class SubscriptionController(
     IIdentityUserExistenceGateway userExistenceGateway,
     TimeProvider timeProvider,
     IHttpClientFactory httpClientFactory,
-    IConfiguration configuration)
+    IConfiguration configuration,
+    ILogger<StripeBillingService> billingLogger)
     : ControllerBase
 {
     private const int StripeWebhookMaxPayloadBytes = 256 * 1024;
@@ -54,7 +56,8 @@ public sealed class SubscriptionController(
             (isPaid || await CanStartCheckoutAsync(user.Id, cancellationToken));
         StripeSubscriptionState? providerState = null;
 
-        if (billingAvailable)
+        if (billing.IsConfigured &&
+            (billingAvailable || entitlements.Any(entitlement => entitlement.Source == SubscriptionEntitlementSource.Paid)))
         {
             try
             {
@@ -78,11 +81,12 @@ public sealed class SubscriptionController(
                 effective?.StartsAtUtc,
                 effective?.EndsAtUtc,
                 effective?.Source.ToString(),
-                billingAvailable,
+                billingAvailable || providerState?.PreservePaidThrough == true,
                 isPaid,
                 providerState?.BillingInterval,
                 providerState?.CancelAtPeriodEnd ?? false,
-                providerState?.Status));
+                providerState?.Status,
+                providerState?.PreservePaidThrough == true));
     }
 
     [HttpGet("plans")]
@@ -105,13 +109,15 @@ public sealed class SubscriptionController(
         try
         {
             var plans = await billing.GetPlansAsync(cancellationToken);
+            var trialDays = await billing.GetTrialDaysAsync(user.Id, user.Email, cancellationToken);
 
             return Ok(
                 plans.Select(plan =>
                     new SubscriptionPlanResponse(
                         plan.BillingInterval,
                         plan.UnitAmount,
-                        plan.Currency)));
+                        plan.Currency,
+                        trialDays)));
         }
         catch (StripeBillingException)
         {
@@ -166,7 +172,8 @@ public sealed class SubscriptionController(
                 user.Id,
                 user.Email,
                 request.BillingInterval,
-                cancellationToken);
+                cancellationToken,
+                request.ExpectedTrialDays);
 
             return Ok(new SubscriptionRedirectResponse(url));
         }
@@ -367,7 +374,8 @@ public sealed class SubscriptionController(
             StripeBillingOptions.FromConfiguration(configuration),
             dbContext,
             userExistenceGateway,
-            timeProvider);
+            timeProvider,
+            billingLogger);
 
     private static async Task<StripeWebhookPayloadReadResult> ReadWebhookPayloadAsync(
         Stream requestBody,
@@ -423,14 +431,15 @@ public sealed class SubscriptionController(
         string Payload);
 }
 
-public sealed record SubscriptionCheckoutRequest(string BillingInterval);
+public sealed record SubscriptionCheckoutRequest(string BillingInterval, int? ExpectedTrialDays = null);
 
 public sealed record SubscriptionRedirectResponse(string Url);
 
 public sealed record SubscriptionPlanResponse(
     string BillingInterval,
     long UnitAmount,
-    string Currency);
+    string Currency,
+    int TrialDays = 0);
 
 public sealed record SubscriptionSyncResponse(bool Succeeded);
 
@@ -451,4 +460,5 @@ public sealed record SubscriptionStatusResponse(
     bool IsPaid,
     string? BillingInterval,
     bool CancelAtPeriodEnd,
-    string? ProviderStatus);
+    string? ProviderStatus,
+    bool PaymentRecoveryRequired = false);

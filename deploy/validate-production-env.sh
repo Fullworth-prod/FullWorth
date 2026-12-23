@@ -302,6 +302,17 @@ fi
 stripe_enabled=$(read_optional_value BILLWATCH_STRIPE_ENABLED)
 [ -n "$stripe_enabled" ] || stripe_enabled=false
 case "$stripe_enabled" in true|false) ;; *) fail "BILLWATCH_STRIPE_ENABLED must be true or false when present." ;; esac
+stripe_free_trial_enabled=$(read_optional_value BILLWATCH_STRIPE_FREE_TRIAL_ENABLED)
+[ -n "$stripe_free_trial_enabled" ] || stripe_free_trial_enabled=false
+case "$stripe_free_trial_enabled" in true|false) ;; *) fail "BILLWATCH_STRIPE_FREE_TRIAL_ENABLED must be true or false when present." ;; esac
+if [ "$stripe_free_trial_enabled" = true ] && [ "$stripe_enabled" != true ]; then
+    fail "BILLWATCH_STRIPE_FREE_TRIAL_ENABLED requires BILLWATCH_STRIPE_ENABLED=true."
+fi
+if [ "$stripe_free_trial_enabled" = true ]; then
+    trial_payment_configuration=$(read_optional_value STRIPE_FREE_TRIAL_PAYMENT_METHOD_CONFIGURATION_ID)
+    printf '%s' "$trial_payment_configuration" | grep -Eq '^pmc_[A-Za-z0-9]+$' ||
+        fail "STRIPE_FREE_TRIAL_PAYMENT_METHOD_CONFIGURATION_ID must be a Stripe payment method configuration ID for card-only trial checkout."
+fi
 if [ "$stripe_enabled" = true ]; then
     stripe_secret_key=$(read_optional_value STRIPE_SECRET_KEY)
     stripe_webhook_secret=$(read_optional_value STRIPE_WEBHOOK_SECRET)

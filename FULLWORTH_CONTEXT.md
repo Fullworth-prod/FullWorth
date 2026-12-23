@@ -1,10 +1,10 @@
 ## Verified production release — December 18, 2026
 
-Repository master is the current release candidate `5ea2914e65710f849a76b27eed451f432528e235`.
+Repository master is the current release candidate `ff6965640567dd5442e31c9ee74c89931e6ca50f`.
 
-Verified live production release: `5ea2914e65710f849a76b27eed451f432528e235`.
+Verified live production release: `ff6965640567dd5442e31c9ee74c89931e6ca50f`.
 
-The production host reported the same release marker on December 18. Stripe billing was in test mode with checkout limited to internal testers. [Guarded production deployment](https://github.com/Fullworth-prod/FullWorth/actions/runs/50238614957) and [authenticated API and web smoke test](https://github.com/Fullworth-prod/FullWorth/actions/runs/50239075486).
+The deployed release includes the Stripe cancellation date fix. Stripe billing is in test mode with checkout limited to internal testers. [Guarded production deployment](https://github.com/Fullworth-prod/FullWorth/actions/runs/50398944664) and [authenticated API and web smoke test](https://github.com/Fullworth-prod/FullWorth/actions/runs/50399463784).
 
 ---
 

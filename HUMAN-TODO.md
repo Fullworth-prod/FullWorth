@@ -1,14 +1,14 @@
-## Verified production release — December 18, 2026
+## Current release and paid pilot status
 
 Current release candidate on `master`:
 
-`ff6965640567dd5442e31c9ee74c89931e6ca50f`
+`bd010f12d219e186b7631add81d685f8da3d12d0`
 
 Current verified live production release marker:
 
 `ff6965640567dd5442e31c9ee74c89931e6ca50f`
 
-Stripe's live account review and live payment lifecycle proof are still open. [Guarded production deployment](https://github.com/Fullworth-prod/FullWorth/actions/runs/50398944664) and [authenticated API and web smoke test](https://github.com/Fullworth-prod/FullWorth/actions/runs/50399463784).
+Set up customer support details approved for public use, confirm the tax setup, and verify the live billing lifecycle before opening the pilot. [Current release and sandbox evidence](https://github.com/Fullworth-prod/FullWorth/pull/1110).
 
 ---
 

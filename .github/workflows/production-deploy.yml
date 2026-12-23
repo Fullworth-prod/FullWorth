@@ -104,8 +104,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          artifact_name="fullworth-production-image-artifacts-$RELEASE_SHA"
-          run_id="$(
+          candidate="$(
             gh api \
               --method GET \
               -f branch=master \
@@ -114,14 +113,16 @@ jobs:
               -f status=success \
               -f per_page=100 \
               "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-              --jq '.workflow_runs | map(select(.head_sha == env.RELEASE_SHA and .conclusion == "success")) | first | .id // empty'
+              --jq '.workflow_runs | map(select(.head_sha == env.RELEASE_SHA and .conclusion == "success")) | first | if . == null then empty else [.id, .run_attempt] | @tsv end'
           )"
+          read -r run_id run_attempt <<< "$candidate"
 
-          if [[ ! "$run_id" =~ ^[0-9]+$ ]]; then
-            echo "No successful FullWorth CI run exists for the exact approved master release." >&2
+          if [[ ! "$run_id" =~ ^[1-9][0-9]*$ || ! "$run_attempt" =~ ^[1-9][0-9]*$ ]]; then
+            echo "No successful FullWorth CI attempt exists for the exact approved master release." >&2
             exit 65
           fi
 
+          artifact_name="fullworth-production-image-artifacts-$RELEASE_SHA-attempt-$run_attempt"
           mkdir -p release-artifacts
           gh run download "$run_id" \
             --repo "$GITHUB_REPOSITORY" \
@@ -155,7 +156,6 @@ jobs:
             }
           done
 
-          run_attempt="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '.run_attempt')"
           python3 deploy/verify-release-attestations.py \
             release-artifacts "$RELEASE_SHA" "$run_id" "$run_attempt"
 

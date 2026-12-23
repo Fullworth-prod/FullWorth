@@ -4,6 +4,7 @@ set -eu
 
 root_dir=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 workflow="$root_dir/.github/workflows/production-deploy.yml"
+ci_workflow="$root_dir/.github/workflows/ci.yml"
 
 fail()
 {
@@ -131,8 +132,12 @@ if grep -Eq '(cat|cp|scp).*[.]env[.]production' "$workflow"; then
     fail "workflow appears to copy or print the production environment file."
 fi
 
-grep -Fq 'fullworth-production-image-artifacts-$RELEASE_SHA' "$workflow" ||
-    fail "workflow does not select the exact release image artifact."
+grep -Fq 'fullworth-production-image-artifacts-${{ github.sha }}-attempt-${{ github.run_attempt }}' "$ci_workflow" ||
+    fail "CI does not publish a distinct artifact for each release attempt."
+grep -Fq 'fullworth-production-image-artifacts-$RELEASE_SHA-attempt-$run_attempt' "$workflow" ||
+    fail "workflow does not select the exact release and attempt image artifact."
+grep -Fq '[.id, .run_attempt] | @tsv' "$workflow" ||
+    fail "workflow does not bind the run ID and attempt to the same successful CI record."
 grep -Fq 'actions/workflows/ci.yml/runs' "$workflow" ||
     fail "workflow does not require a successful exact-head CI run."
 grep -Fq 'python3 deploy/verify-release-attestations.py' "$workflow" ||

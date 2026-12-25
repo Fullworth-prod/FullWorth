@@ -91,13 +91,15 @@ public sealed class StripeBillingService(
             content: null,
             cancellationToken);
 
-        if (!history.RootElement.TryGetProperty("data", out var data) ||
-            data.ValueKind != JsonValueKind.Array)
+        if (history.RootElement.ValueKind != JsonValueKind.Object ||
+            !history.RootElement.TryGetProperty("data", out var data) ||
+            data.ValueKind != JsonValueKind.Array ||
+            GetBoolean(history.RootElement, "has_more") is not bool hasMore)
         {
             throw new StripeBillingException("FullWorth could not confirm free trial eligibility.");
         }
 
-        if (data.GetArrayLength() != 0 || GetBoolean(history.RootElement, "has_more") == true)
+        if (data.GetArrayLength() != 0 || hasMore)
         {
             return 0;
         }
@@ -181,10 +183,9 @@ public sealed class StripeBillingService(
             email,
             cancellationToken);
 
-        var current = await GetCurrentSubscriptionAsync(
-            userId,
-            email,
-            cancellationToken);
+        // Query the exact customer we just resolved or created. Stripe Search
+        // is eventually consistent and must not make a new subscription invisible.
+        var current = await GetCurrentSubscriptionForCustomerAsync(customerId, cancellationToken);
 
         if (current?.PreservePaidThrough == true)
         {
@@ -192,10 +193,10 @@ public sealed class StripeBillingService(
                 "Resolve the outstanding subscription payment in Manage billing before starting a new plan.");
         }
 
-        if (current?.IsEntitled(timeProvider.GetUtcNow()) == true)
+        if (current?.BlocksNewCheckout == true)
         {
             throw new StripeBillingException(
-                "An active paid subscription already exists for this account.");
+                "A FullWorth subscription already exists for this account. Manage billing before starting a new plan.");
         }
 
         var trialDays = await GetTrialDaysForCustomerAsync(userId, customerId, cancellationToken);
@@ -319,52 +320,100 @@ public sealed class StripeBillingService(
 
     private async Task<StripeSubscriptionState?> GetCurrentSubscriptionForCustomerAsync(
         string customerId,
-        CancellationToken cancellationToken,
-        bool requireInvoiceEvidence = false)
+        CancellationToken cancellationToken)
     {
-        using var document = await SendAsync(
-            HttpMethod.Get,
-            $"subscriptions?customer={Uri.EscapeDataString(customerId)}&status=all&limit=10&expand%5B%5D=data.latest_invoice",
-            content: null,
-            cancellationToken);
-
-        if (!document.RootElement.TryGetProperty("data", out var data) ||
-            data.ValueKind != JsonValueKind.Array)
-        {
-            return null;
-        }
-
+        const string invalidResponse = "The billing provider returned incomplete or inconsistent subscription data.";
+        var basePath = $"subscriptions?customer={Uri.EscapeDataString(customerId)}&status=all&limit=100&expand%5B%5D=data.latest_invoice";
         StripeSubscriptionState? fallback = null;
         var now = timeProvider.GetUtcNow();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        string? cursor = null;
 
-        foreach (var item in data.EnumerateArray())
+        // A partial history must never suggest that a customer is free to
+        // create another subscription or that its paid entitlement was lost.
+        // The generous bound protects against malformed looping pagination.
+        for (var page = 0; page < 100; page++)
         {
-            if (requireInvoiceEvidence &&
-                !string.Equals(GetExpandableId(item, "customer"), customerId, StringComparison.Ordinal))
+            var path = cursor is null ? basePath : $"{basePath}&starting_after={Uri.EscapeDataString(cursor)}";
+            using var document = await SendAsync(HttpMethod.Get, path, content: null, cancellationToken);
+
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("data", out var data) ||
+                data.ValueKind != JsonValueKind.Array ||
+                GetBoolean(root, "has_more") is not bool hasMore)
             {
-                throw new StripeBillingException(
-                    "The billing provider returned a subscription for an unexpected customer.");
+                throw new StripeBillingException(invalidResponse);
             }
 
-            var state = ParseSubscription(item, requireInvoiceEvidence);
-
-            if (!state.IsFullWorthPlan)
+            string? lastId = null;
+            foreach (var item in data.EnumerateArray())
             {
-                continue;
+                if (item.ValueKind != JsonValueKind.Object ||
+                    !string.Equals(GetExpandableId(item, "customer"), customerId, StringComparison.Ordinal) ||
+                    GetString(item, "id") is not { } id ||
+                    !id.StartsWith("sub_", StringComparison.Ordinal) ||
+                    !seen.Add(id) ||
+                    string.IsNullOrWhiteSpace(GetString(item, "status")) ||
+                    !item.TryGetProperty("items", out var items) ||
+                    items.ValueKind != JsonValueKind.Object ||
+                    !items.TryGetProperty("data", out var itemData) ||
+                    itemData.ValueKind != JsonValueKind.Array ||
+                    itemData.GetArrayLength() == 0)
+                {
+                    throw new StripeBillingException(invalidResponse);
+                }
+
+                lastId = id;
+                foreach (var line in itemData.EnumerateArray())
+                {
+                    if (line.ValueKind != JsonValueKind.Object ||
+                        !line.TryGetProperty("price", out var price) ||
+                        price.ValueKind != JsonValueKind.Object ||
+                        string.IsNullOrWhiteSpace(GetString(price, "id")))
+                    {
+                        throw new StripeBillingException(invalidResponse);
+                    }
+                }
+
+                // Require paid-invoice evidence in authenticated sync as well
+                // as webhook reconciliation; a missing expansion is not payment.
+                var state = ParseSubscription(item, requireInvoiceEvidence: true);
+                if (!state.IsFullWorthPlan)
+                {
+                    if (GetBoolean(items, "has_more") == true)
+                    {
+                        throw new StripeBillingException(invalidResponse);
+                    }
+                    continue;
+                }
+
+                if (fallback is null ||
+                    (state.BlocksNewCheckout && !fallback.BlocksNewCheckout) ||
+                    (state.PreservePaidThrough && !fallback.PreservePaidThrough))
+                {
+                    fallback = state;
+                }
+
+                if (state.IsEntitled(now))
+                {
+                    return state;
+                }
             }
 
-            if (fallback is null || (state.PreservePaidThrough && !fallback.PreservePaidThrough))
+            if (!hasMore)
             {
-                fallback = state;
+                return fallback;
             }
 
-            if (state.IsEntitled(now))
+            if (lastId is null)
             {
-                return state;
+                throw new StripeBillingException(invalidResponse);
             }
+            cursor = lastId;
         }
 
-        return fallback;
+        throw new StripeBillingException(invalidResponse);
     }
 
     public async Task SyncCurrentSubscriptionAsync(
@@ -613,7 +662,7 @@ public sealed class StripeBillingService(
         // An active subscription must have positive latest-invoice payment
         // evidence before this handler can create or extend paid access.
         var state = await GetCurrentSubscriptionForCustomerAsync(
-            customerId, cancellationToken, requireInvoiceEvidence: true);
+            customerId, cancellationToken);
         if (state is null)
         {
             // A matching subscription was just retrieved; a missing list result
@@ -874,7 +923,8 @@ public sealed class StripeBillingService(
             "customers",
             form,
             cancellationToken,
-            options.FreeTrialEnabled ? $"fullworth-trial-customer-v1-{userId:D}" : null);
+            // Preserve the existing key namespace even when trials are disabled.
+            $"fullworth-trial-customer-v1-{userId:D}");
 
         var customerId = GetString(document.RootElement, "id");
 
@@ -1343,6 +1393,16 @@ public sealed record StripeSubscriptionState(
     public bool IsPaymentPending { get; init; }
 
     public bool PreservePaidThrough => IsPastDue || IsPaymentPending;
+
+    // Only terminal statuses permit another checkout. Do not conflate
+    // eligibility to initiate a new subscription with paid access.
+    public bool BlocksNewCheckout =>
+        IsFullWorthPlan &&
+        !string.Equals(Status, "canceled", StringComparison.OrdinalIgnoreCase) &&
+        !string.Equals(Status, "incomplete_expired", StringComparison.OrdinalIgnoreCase);
+
+    public bool NeedsBillingAttention(DateTimeOffset nowUtc) =>
+        BlocksNewCheckout && !IsEntitled(nowUtc);
 
     public bool IsEntitled(DateTimeOffset nowUtc) =>
         IsFullWorthPlan && !IsPaymentPending &&

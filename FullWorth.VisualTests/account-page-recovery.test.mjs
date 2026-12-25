@@ -346,6 +346,15 @@ export async function verifyAccountPageRecovery(page, outputDir) {
     await page.getByText("FullWorth could not open subscription management.", { exact: true }).waitFor();
     assert.equal(writes.filter(w => w.endpoint.endsWith("/billing-portal")).length, pendingPortalWrites + 1);
     await checkNoCanary();
+    providerStatus = "incomplete";
+    const plansBeforeUnfinished = count("/bff/subscription/plans");
+    await goto("/app/subscription");
+    await page.getByText("Subscription needs attention", { exact: true }).waitFor();
+    assert.equal(await button("Choose monthly").count(), 0);
+    assert.equal(await button("Retry paid plans").count(), 0);
+    assert.equal(count("/bff/subscription/plans"), plansBeforeUnfinished);
+    assert.equal(await button("Manage billing").isEnabled(), true);
+    await checkNoCanary();
     providerStatus = null; paymentRecoveryRequired = false;
 
     statusMode = "malformed";

@@ -145,8 +145,8 @@
         {
             <section class="subscription-card" role="status">
                 <div class="subscription-notice warning">
-                    <strong>@(ProviderPastDue ? L["Subscription payment past due"] : L["Subscription payment pending"])</strong>
-                    <span>@(ProviderPastDue ? L["Open billing to update your payment method or pay the outstanding invoice."] : L["Your renewal has not settled yet. Manage billing to check your invoice or payment method."])</span>
+                    <strong>@(ProviderPastDue ? L["Subscription payment past due"] : ProviderActive ? L["Subscription payment pending"] : L["Subscription needs attention"])</strong>
+                    <span>@(ProviderPastDue ? L["Open billing to update your payment method or pay the outstanding invoice."] : ProviderActive ? L["Your access is not confirmed yet. Manage billing to review your payment or renewal status."] : L["An existing subscription needs attention. Review it in Manage billing before starting a new plan."])</span>
                 </div>
                 <button type="button" class="subscription-action"
                         disabled="@(_working || _reading || _redemptionUncertain)"
@@ -321,6 +321,9 @@
 
     private bool ProviderPastDue =>
         string.Equals(_status?.ProviderStatus, "past_due", StringComparison.OrdinalIgnoreCase);
+
+    private bool ProviderActive =>
+        string.Equals(_status?.ProviderStatus, "active", StringComparison.OrdinalIgnoreCase);
 
     // Keep the past_due fallback for rolling upgrades against older API versions.
     private bool PaymentRecoveryRequired =>

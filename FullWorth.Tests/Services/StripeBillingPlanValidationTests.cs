@@ -47,11 +47,15 @@ public sealed class StripeBillingPlanValidationTests
                 "/v1/subscriptions" =>
                     JsonSerializer.Serialize(new
                     {
+                        has_more = false,
                         data = new[]
                         {
                             new
                             {
+                                id = "sub_test",
+                                customer = "cus_test",
                                 status = "active",
+                                latest_invoice = new { status = "paid" },
                                 current_period_end = periodEnd,
                                 items = new
                                 {
@@ -336,7 +340,7 @@ public sealed class StripeBillingPlanValidationTests
                         id = "cus_test",
                         metadata = new { billwatch_user_id = userId.ToString("D") }
                     }),
-                    "/v1/subscriptions" => JsonSerializer.Serialize(new { data = new[] { currentSubscription } }),
+                    "/v1/subscriptions" => JsonSerializer.Serialize(new { data = new[] { currentSubscription }, has_more = false }),
                     _ => throw new InvalidOperationException(
                         "Unexpected Stripe request.")
                 };

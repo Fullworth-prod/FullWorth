@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -7,6 +8,7 @@ using FullWorth.API.Data;
 using FullWorth.API.Data.Entities;
 using FullWorth.API.Services.Contracts;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 
 namespace FullWorth.API.Services.Subscriptions;
@@ -91,13 +93,15 @@ public sealed class StripeBillingService(
             content: null,
             cancellationToken);
 
-        if (!history.RootElement.TryGetProperty("data", out var data) ||
-            data.ValueKind != JsonValueKind.Array)
+        if (history.RootElement.ValueKind != JsonValueKind.Object ||
+            !history.RootElement.TryGetProperty("data", out var data) ||
+            data.ValueKind != JsonValueKind.Array ||
+            GetBoolean(history.RootElement, "has_more") is not bool hasMore)
         {
             throw new StripeBillingException("FullWorth could not confirm free trial eligibility.");
         }
 
-        if (data.GetArrayLength() != 0 || GetBoolean(history.RootElement, "has_more") == true)
+        if (data.GetArrayLength() != 0 || hasMore)
         {
             return 0;
         }
@@ -176,15 +180,22 @@ public sealed class StripeBillingService(
             priceId,
             cancellationToken);
 
-        var customerId = await GetOrCreateCustomerIdAsync(
-            userId,
-            email,
-            cancellationToken);
+        // The same account lease protects reservation/POST/bind, entitlement
+        // reconciliation and self-service deletion. Revalidate identity AFTER
+        // acquiring it: the controller's prior authentication may be stale.
+        await using var checkoutLease = await AcquireCheckoutLeaseAsync(userId, cancellationToken);
+        if (checkoutLease is null || !await userExistenceGateway.ExistsAsync(userId, cancellationToken))
+            throw new StripeBillingException("FullWorth could not safely start checkout. Please retry.");
 
-        var current = await GetCurrentSubscriptionAsync(
-            userId,
-            email,
-            cancellationToken);
+        var attemptStore = new StripeCheckoutAttemptStore(dbContext, timeProvider);
+        var previousAttempt = await attemptStore.ReadAsync(userId, cancellationToken);
+        var liveMode = RequireProviderMode();
+        var customerId = await GetVerifiedCheckoutCustomerAsync(
+            userId, email, previousAttempt, liveMode, cancellationToken);
+
+        // Query the exact customer we just resolved or created. Stripe Search
+        // is eventually consistent and must not make a new subscription invisible.
+        var current = await GetCurrentSubscriptionForCustomerAsync(customerId, cancellationToken);
 
         if (current?.PreservePaidThrough == true)
         {
@@ -192,10 +203,10 @@ public sealed class StripeBillingService(
                 "Resolve the outstanding subscription payment in Manage billing before starting a new plan.");
         }
 
-        if (current?.IsEntitled(timeProvider.GetUtcNow()) == true)
+        if (current?.BlocksNewCheckout == true)
         {
             throw new StripeBillingException(
-                "An active paid subscription already exists for this account.");
+                "A FullWorth subscription already exists for this account. Manage billing before starting a new plan.");
         }
 
         var trialDays = await GetTrialDaysForCustomerAsync(userId, customerId, cancellationToken);
@@ -233,24 +244,163 @@ public sealed class StripeBillingService(
             form["subscription_data[trial_settings][end_behavior][missing_payment_method]"] = "cancel";
         }
 
-        using var document = await SendFormAsync(
-            HttpMethod.Post,
-            "checkout/sessions",
-            form,
-            cancellationToken,
-            // Reuse one provider session across concurrent trial requests for
-            // this account (including attempts with different billing intervals).
-            trialDays > 0 ? $"fullworth-trial-checkout-v1-{userId:D}" : null);
+        var fingerprint = StripeCheckoutSessionProtocol.Fingerprint(form);
+        var protocol = new StripeCheckoutSessionProtocol(
+            (path, token) => SendAsync(HttpMethod.Get, path, null, token),
+            timeProvider);
 
-        var url = GetString(document.RootElement, "url");
-
-        if (!IsExpectedStripeHostedDestination(url, "checkout.stripe.com"))
+        // Check provider state BEFORE reserving a new key. An old open Checkout
+        // (including sessions created by earlier releases) can still subscribe.
+        var recovery = await protocol.InspectAsync(userId, customerId, liveMode, previousAttempt, cancellationToken);
+        if (recovery.OpenSession is { } open)
         {
-            throw new StripeBillingException(
-                "The billing provider did not return a valid checkout URL.");
+            if (previousAttempt is null || previousAttempt.TermsFingerprint != fingerprint)
+                throw new StripeBillingException("A checkout with different terms is already open. Finish it or wait for it to expire.");
+            var url = RequireCheckoutUrl(open);
+            await attemptStore.RecordSessionAsync(userId, previousAttempt.AttemptId, previousAttempt.Revision,
+                GetString(open, "id")!, previousAttempt.ExpiresAtUtc, cancellationToken);
+            return url;
         }
 
+        StripeCheckoutAttemptEntity attempt;
+        if (previousAttempt is null)
+        {
+            attempt = await attemptStore.ReserveAsync(
+                userId, customerId, liveMode, priceId, normalizedInterval, trialDays, fingerprint, cancellationToken);
+        }
+        else if (recovery.CanReplace)
+        {
+            attempt = await attemptStore.ReplaceVerifiedTerminalAsync(
+                userId, previousAttempt.Revision, customerId, liveMode, priceId, normalizedInterval, trialDays, fingerprint, cancellationToken);
+        }
+        else
+        {
+            // The earlier POST might have succeeded despite a lost response.
+            // Never rotate a key or alter its frozen parameters on a retry.
+            if (previousAttempt.TermsFingerprint != fingerprint ||
+                previousAttempt.ExpiresAtUtc <= timeProvider.GetUtcNow().AddMinutes(30))
+                throw new StripeBillingException("The previous checkout is unresolved. Retry after it expires or contact support.");
+            attempt = previousAttempt;
+        }
+
+        StripeCheckoutSessionProtocol.AddReservationFields(form, attempt);
+        using var document = await SendFormAsync(
+            HttpMethod.Post, "checkout/sessions", form, cancellationToken, attempt.IdempotencyKey);
+        var session = document.RootElement;
+        protocol.RequireOpenSession(session, attempt);
+        var checkoutUrl = RequireCheckoutUrl(session);
+        await attemptStore.RecordSessionAsync(userId, attempt.AttemptId, attempt.Revision,
+            GetString(session, "id")!, attempt.ExpiresAtUtc, cancellationToken);
+        return checkoutUrl;
+    }
+
+    private async Task<StripeAccountOperationLease?> AcquireCheckoutLeaseAsync(Guid userId, CancellationToken token)
+    {
+        try
+        {
+            return await StripeAccountOperationLease.TryAcquireAsync(dbContext, userId, token);
+        }
+        catch (Exception exception) when (exception is Npgsql.NpgsqlException or TimeoutException)
+        {
+            throw new StripeBillingException("FullWorth could not safely coordinate billing.");
+        }
+    }
+
+    private static string RequireCheckoutUrl(JsonElement session)
+    {
+        var url = GetString(session, "url");
+        if (!IsExpectedStripeHostedDestination(url, "checkout.stripe.com"))
+            throw new StripeBillingException("The billing provider did not return a valid checkout URL.");
         return url!;
+    }
+
+    private bool RequireProviderMode()
+    {
+        var key = options.SecretKey;
+        if (key.StartsWith("sk_test_", StringComparison.Ordinal) || key.StartsWith("rk_test_", StringComparison.Ordinal))
+            return false;
+        if (key.StartsWith("sk_live_", StringComparison.Ordinal) || key.StartsWith("rk_live_", StringComparison.Ordinal))
+            return true;
+        throw new StripeBillingException("FullWorth could not verify the billing environment.");
+    }
+
+    private async Task<string> GetVerifiedCheckoutCustomerAsync(
+        Guid userId, string email, StripeCheckoutAttemptEntity? attempt, bool live, CancellationToken token)
+    {
+        const string invalid = "FullWorth could not verify a unique billing customer.";
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (attempt is not null)
+        {
+            if (attempt.LiveMode != live)
+                throw new StripeBillingException(invalid);
+            ids.Add(attempt.CustomerId);
+        }
+
+        var query = Uri.EscapeDataString($"metadata['{UserMetadataKey}']:'{userId:D}'");
+        using (var search = await SendAsync(HttpMethod.Get, $"customers/search?query={query}&limit=100", null, token))
+        {
+            foreach (var customer in RequireCompleteCustomerList(search.RootElement, "search_result"))
+                ids.Add(RequireExactCustomer(customer, userId, live));
+        }
+
+        if (!string.IsNullOrWhiteSpace(email))
+        {
+            using var list = await SendAsync(HttpMethod.Get,
+                $"customers?email={Uri.EscapeDataString(email.Trim())}&limit=100", null, token);
+            foreach (var customer in RequireCompleteCustomerList(list.RootElement, "list"))
+            {
+                if (HasUserMetadata(customer, userId))
+                    ids.Add(RequireExactCustomer(customer, userId, live));
+            }
+        }
+
+        if (ids.Count > 1)
+            throw new StripeBillingException(invalid);
+
+        string customerId;
+        if (ids.Count == 0)
+        {
+            var form = new Dictionary<string, string>
+            {
+                ["email"] = email,
+                [$"metadata[{UserMetadataKey}]"] = userId.ToString("D")
+            };
+            using var created = await SendFormAsync(HttpMethod.Post, "customers", form, token,
+                $"fullworth-trial-customer-v1-{userId:D}");
+            customerId = RequireExactCustomer(created.RootElement, userId, live);
+        }
+        else
+            customerId = ids.Single();
+
+        await VerifyExactCustomerAsync(customerId, userId, live, token);
+        return customerId;
+    }
+
+    private static JsonElement.ArrayEnumerator RequireCompleteCustomerList(JsonElement root, string type)
+    {
+        if (root.ValueKind != JsonValueKind.Object || GetString(root, "object") != type ||
+            GetBoolean(root, "has_more") != false ||
+            !root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+            throw new StripeBillingException("FullWorth could not verify a complete billing customer list.");
+        return data.EnumerateArray();
+    }
+
+    private static string RequireExactCustomer(JsonElement customer, Guid userId, bool live)
+    {
+        if (customer.ValueKind != JsonValueKind.Object || GetString(customer, "object") != "customer" ||
+            GetBoolean(customer, "livemode") != live || GetBoolean(customer, "deleted") == true ||
+            GetString(customer, "id") is not { } id || !id.StartsWith("cus_", StringComparison.Ordinal) ||
+            id.Length <= 4 || id.Length > 255 || !id.All(c => char.IsAsciiLetterOrDigit(c) || c == '_') ||
+            !HasUserMetadata(customer, userId))
+            throw new StripeBillingException("FullWorth could not verify billing customer ownership.");
+        return id;
+    }
+
+    private async Task VerifyExactCustomerAsync(string customerId, Guid userId, bool live, CancellationToken token)
+    {
+        using var exact = await SendAsync(HttpMethod.Get, $"customers/{Uri.EscapeDataString(customerId)}", null, token);
+        if (RequireExactCustomer(exact.RootElement, userId, live) != customerId)
+            throw new StripeBillingException("FullWorth could not verify billing customer ownership.");
     }
 
     public async Task<string> CreatePortalUrlAsync(
@@ -319,52 +469,100 @@ public sealed class StripeBillingService(
 
     private async Task<StripeSubscriptionState?> GetCurrentSubscriptionForCustomerAsync(
         string customerId,
-        CancellationToken cancellationToken,
-        bool requireInvoiceEvidence = false)
+        CancellationToken cancellationToken)
     {
-        using var document = await SendAsync(
-            HttpMethod.Get,
-            $"subscriptions?customer={Uri.EscapeDataString(customerId)}&status=all&limit=10&expand%5B%5D=data.latest_invoice",
-            content: null,
-            cancellationToken);
-
-        if (!document.RootElement.TryGetProperty("data", out var data) ||
-            data.ValueKind != JsonValueKind.Array)
-        {
-            return null;
-        }
-
+        const string invalidResponse = "The billing provider returned incomplete or inconsistent subscription data.";
+        var basePath = $"subscriptions?customer={Uri.EscapeDataString(customerId)}&status=all&limit=100&expand%5B%5D=data.latest_invoice";
         StripeSubscriptionState? fallback = null;
         var now = timeProvider.GetUtcNow();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        string? cursor = null;
 
-        foreach (var item in data.EnumerateArray())
+        // A partial history must never suggest that a customer is free to
+        // create another subscription or that its paid entitlement was lost.
+        // The generous bound protects against malformed looping pagination.
+        for (var page = 0; page < 100; page++)
         {
-            if (requireInvoiceEvidence &&
-                !string.Equals(GetExpandableId(item, "customer"), customerId, StringComparison.Ordinal))
+            var path = cursor is null ? basePath : $"{basePath}&starting_after={Uri.EscapeDataString(cursor)}";
+            using var document = await SendAsync(HttpMethod.Get, path, content: null, cancellationToken);
+
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("data", out var data) ||
+                data.ValueKind != JsonValueKind.Array ||
+                GetBoolean(root, "has_more") is not bool hasMore)
             {
-                throw new StripeBillingException(
-                    "The billing provider returned a subscription for an unexpected customer.");
+                throw new StripeBillingException(invalidResponse);
             }
 
-            var state = ParseSubscription(item, requireInvoiceEvidence);
-
-            if (!state.IsFullWorthPlan)
+            string? lastId = null;
+            foreach (var item in data.EnumerateArray())
             {
-                continue;
+                if (item.ValueKind != JsonValueKind.Object ||
+                    !string.Equals(GetExpandableId(item, "customer"), customerId, StringComparison.Ordinal) ||
+                    GetString(item, "id") is not { } id ||
+                    !id.StartsWith("sub_", StringComparison.Ordinal) ||
+                    !seen.Add(id) ||
+                    string.IsNullOrWhiteSpace(GetString(item, "status")) ||
+                    !item.TryGetProperty("items", out var items) ||
+                    items.ValueKind != JsonValueKind.Object ||
+                    !items.TryGetProperty("data", out var itemData) ||
+                    itemData.ValueKind != JsonValueKind.Array ||
+                    itemData.GetArrayLength() == 0)
+                {
+                    throw new StripeBillingException(invalidResponse);
+                }
+
+                lastId = id;
+                foreach (var line in itemData.EnumerateArray())
+                {
+                    if (line.ValueKind != JsonValueKind.Object ||
+                        !line.TryGetProperty("price", out var price) ||
+                        price.ValueKind != JsonValueKind.Object ||
+                        string.IsNullOrWhiteSpace(GetString(price, "id")))
+                    {
+                        throw new StripeBillingException(invalidResponse);
+                    }
+                }
+
+                // Require paid-invoice evidence in authenticated sync as well
+                // as webhook reconciliation; a missing expansion is not payment.
+                var state = ParseSubscription(item, requireInvoiceEvidence: true);
+                if (!state.IsFullWorthPlan)
+                {
+                    if (GetBoolean(items, "has_more") == true)
+                    {
+                        throw new StripeBillingException(invalidResponse);
+                    }
+                    continue;
+                }
+
+                if (fallback is null ||
+                    (state.BlocksNewCheckout && !fallback.BlocksNewCheckout) ||
+                    (state.PreservePaidThrough && !fallback.PreservePaidThrough))
+                {
+                    fallback = state;
+                }
+
+                if (state.IsEntitled(now))
+                {
+                    return state;
+                }
             }
 
-            if (fallback is null || (state.PreservePaidThrough && !fallback.PreservePaidThrough))
+            if (!hasMore)
             {
-                fallback = state;
+                return fallback;
             }
 
-            if (state.IsEntitled(now))
+            if (lastId is null)
             {
-                return state;
+                throw new StripeBillingException(invalidResponse);
             }
+            cursor = lastId;
         }
 
-        return fallback;
+        throw new StripeBillingException(invalidResponse);
     }
 
     public async Task SyncCurrentSubscriptionAsync(
@@ -372,6 +570,7 @@ public sealed class StripeBillingService(
         string? email,
         CancellationToken cancellationToken)
     {
+        await using var transaction = await BeginReconciliationTransactionAsync(userId, cancellationToken);
         var state = await GetCurrentSubscriptionAsync(
             userId,
             email,
@@ -381,6 +580,33 @@ public sealed class StripeBillingService(
             userId,
             state,
             cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+    }
+
+    private async Task<IDbContextTransaction?> BeginReconciliationTransactionAsync(
+        Guid userId, CancellationToken cancellationToken)
+    {
+        if (!dbContext.Database.IsRelational()) return null;
+
+        // One transaction-scoped advisory lock per FullWorth identity. A
+        // provider state read and its entitlement/receipt commit must be
+        // serialized across webhook and authenticated sync workers, including
+        // separate application instances. PostgreSQL releases the lock on
+        // transaction completion, rollback, cancellation or lost connection.
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes($"FullWorth.Stripe.Entitlement:v1:{userId:D}"));
+        var key = BinaryPrimitives.ReadInt64LittleEndian(digest);
+        var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            await dbContext.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock({key})", cancellationToken);
+            return transaction;
+        }
+        catch
+        {
+            await transaction.DisposeAsync();
+            throw;
+        }
     }
 
     public async Task HandleWebhookAsync(
@@ -443,11 +669,15 @@ public sealed class StripeBillingService(
                 (paymentStatus == "paid" ||
                     (eventType == "checkout.session.completed" && paymentStatus == "no_payment_required")))
             {
-                await ReconcileSubscriptionReferenceAsync(
+                if (await ReconcileSubscriptionReferenceAsync(
                     GetExpandableId(objectElement, "subscription"),
                     GetExpandableId(objectElement, "customer"),
                     objectElement,
-                    cancellationToken);
+                    eventId!,
+                    cancellationToken))
+                {
+                    return;
+                }
             }
 
             await CompleteWebhookEventAsync(
@@ -488,7 +718,10 @@ public sealed class StripeBillingService(
         {
             // Event snapshots can arrive late or out of order. Resolve ownership
             // through the provider graph and reconcile its current state instead.
-            await ReconcileInvoiceAsync(objectElement, cancellationToken);
+            if (await ReconcileInvoiceAsync(objectElement, eventId!, cancellationToken))
+            {
+                return;
+            }
         }
         else if (eventType.StartsWith(
                 "customer.subscription.",
@@ -496,11 +729,15 @@ public sealed class StripeBillingService(
         {
             // Do not resolve an account from event metadata alone. The exact
             // subscription/customer graph must establish ownership first.
-            await ReconcileSubscriptionReferenceAsync(
+            if (await ReconcileSubscriptionReferenceAsync(
                 GetExpandableId(objectElement, "id"),
                 GetExpandableId(objectElement, "customer"),
                 objectElement,
-                cancellationToken);
+                eventId!,
+                cancellationToken))
+            {
+                return;
+            }
         }
 
         await CompleteWebhookEventAsync(
@@ -508,8 +745,9 @@ public sealed class StripeBillingService(
             cancellationToken);
     }
 
-    private async Task ReconcileInvoiceAsync(
+    private async Task<bool> ReconcileInvoiceAsync(
         JsonElement invoice,
+        string eventId,
         CancellationToken cancellationToken)
     {
         var legacySubscriptionId = GetExpandableId(invoice, "subscription");
@@ -529,26 +767,30 @@ public sealed class StripeBillingService(
         if (legacySubscriptionId is not null && parentSubscriptionId is not null &&
             !string.Equals(legacySubscriptionId, parentSubscriptionId, StringComparison.Ordinal))
         {
-            return;
+            return false;
         }
 
-        await ReconcileSubscriptionReferenceAsync(
+        return await ReconcileSubscriptionReferenceAsync(
             parentSubscriptionId ?? legacySubscriptionId,
             GetExpandableId(invoice, "customer"),
             eventOwnershipEvidence: null,
+            eventId,
             cancellationToken);
     }
 
-    private async Task ReconcileSubscriptionReferenceAsync(
+    // False means the caller may record an ignored event. True means the
+    // receipt was already recorded or has been committed with reconciliation.
+    private async Task<bool> ReconcileSubscriptionReferenceAsync(
         string? subscriptionId,
         string? customerId,
         JsonElement? eventOwnershipEvidence,
+        string eventId,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(subscriptionId) || !subscriptionId.StartsWith("sub_", StringComparison.Ordinal) ||
             string.IsNullOrWhiteSpace(customerId) || !customerId.StartsWith("cus_", StringComparison.Ordinal))
         {
-            return;
+            return false;
         }
 
         using var subscriptionDocument = await SendAsync(
@@ -562,7 +804,7 @@ public sealed class StripeBillingService(
             !string.Equals(GetExpandableId(subscription, "customer"), customerId, StringComparison.Ordinal) ||
             !ParseSubscription(subscription).IsFullWorthPlan)
         {
-            return;
+            return false;
         }
 
         // FullWorth has no locally persisted Stripe customer ID. Resolve the
@@ -580,7 +822,7 @@ public sealed class StripeBillingService(
             metadata.ValueKind != JsonValueKind.Object ||
             !Guid.TryParse(GetString(metadata, UserMetadataKey), out var userId))
         {
-            return;
+            return false;
         }
 
         if (subscription.TryGetProperty("metadata", out var subscriptionMetadata) &&
@@ -588,13 +830,23 @@ public sealed class StripeBillingService(
             subscriptionMetadata.TryGetProperty(UserMetadataKey, out _) &&
             !HasUserMetadata(subscription, userId))
         {
-            return;
+            return false;
         }
 
         if (eventOwnershipEvidence is { } evidence &&
             (HasConflictingEventOwnership(evidence, userId)))
         {
-            return;
+            return false;
+        }
+
+        await using var transaction = await BeginReconciliationTransactionAsync(userId, cancellationToken);
+
+        // Another delivery may have committed while ownership was being
+        // resolved or while this worker waited on the account's lock.
+        if (await dbContext.StripeWebhookEvents.AsNoTracking().AnyAsync(
+                candidate => candidate.EventId == eventId, cancellationToken))
+        {
+            return true;
         }
 
         // If a historical duplicate customer exists, do not let its event
@@ -605,7 +857,7 @@ public sealed class StripeBillingService(
         if (resolvedCustomerId is not null &&
             !string.Equals(resolvedCustomerId, customerId, StringComparison.Ordinal))
         {
-            return;
+            return false;
         }
 
         // Resolve current state across the customer's FullWorth subscriptions,
@@ -613,7 +865,7 @@ public sealed class StripeBillingService(
         // An active subscription must have positive latest-invoice payment
         // evidence before this handler can create or extend paid access.
         var state = await GetCurrentSubscriptionForCustomerAsync(
-            customerId, cancellationToken, requireInvoiceEvidence: true);
+            customerId, cancellationToken);
         if (state is null)
         {
             // A matching subscription was just retrieved; a missing list result
@@ -623,6 +875,9 @@ public sealed class StripeBillingService(
         }
 
         await SyncPaidEntitlementAsync(userId, state, cancellationToken, saveChanges: false);
+        await CompleteWebhookEventAsync(eventId, cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        return true;
     }
 
     private async Task CompleteWebhookEventAsync(
@@ -810,13 +1065,25 @@ public sealed class StripeBillingService(
         var amount = GetInt64(root, "unit_amount");
         var currency = GetString(root, "currency");
         var expectedInterval = billingInterval == "yearly" ? "year" : "month";
+        var expectedAmount = billingInterval == "yearly"
+            ? StripeBillingOptions.YearlyPriceUsdCents
+            : StripeBillingOptions.MonthlyPriceUsdCents;
 
+        // The currently approved launch catalog is fixed-price USD. Verify
+        // the actual provider price before displaying it or creating Checkout.
         if (!string.Equals(GetString(root, "id"), priceId, StringComparison.Ordinal) ||
             GetBoolean(root, "active") != true ||
-            amount is null or <= 0 ||
-            string.IsNullOrWhiteSpace(currency) ||
+            amount is null || amount.Value != expectedAmount ||
+            !string.Equals(currency, "usd", StringComparison.OrdinalIgnoreCase) ||
+            GetString(root, "type") != "recurring" ||
+            GetString(root, "billing_scheme") != "per_unit" ||
+            HasNonNullProperty(root, "transform_quantity") ||
+            HasNonNullProperty(root, "custom_unit_amount") ||
             !root.TryGetProperty("recurring", out var recurring) ||
             recurring.ValueKind != JsonValueKind.Object ||
+            GetString(recurring, "usage_type") != "licensed" ||
+            HasNonNullProperty(recurring, "meter") ||
+            HasNonNullProperty(recurring, "trial_period_days") ||
             !recurring.TryGetProperty("interval_count", out var intervalCount) ||
             intervalCount.ValueKind != JsonValueKind.Number ||
             !intervalCount.TryGetInt64(out var intervalCountValue) ||
@@ -827,52 +1094,13 @@ public sealed class StripeBillingService(
                 StringComparison.OrdinalIgnoreCase))
         {
             throw new StripeBillingException(
-                "The configured billing plan is unavailable or does not match its billing interval.");
+                "The configured billing plan is unavailable or does not match the approved USD pricing and interval.");
         }
 
         return new StripeBillingPlan(
             billingInterval,
             amount.Value,
-            currency.ToUpperInvariant());
-    }
-
-    private async Task<string> GetOrCreateCustomerIdAsync(
-        Guid userId,
-        string email,
-        CancellationToken cancellationToken)
-    {
-        var existing = await FindCustomerIdAsync(
-            userId,
-            email,
-            cancellationToken);
-
-        if (!string.IsNullOrWhiteSpace(existing))
-        {
-            return existing;
-        }
-
-        var form = new Dictionary<string, string>
-        {
-            ["email"] = email,
-            [$"metadata[{UserMetadataKey}]"] = userId.ToString("D")
-        };
-
-        using var document = await SendFormAsync(
-            HttpMethod.Post,
-            "customers",
-            form,
-            cancellationToken,
-            options.FreeTrialEnabled ? $"fullworth-trial-customer-v1-{userId:D}" : null);
-
-        var customerId = GetString(document.RootElement, "id");
-
-        if (string.IsNullOrWhiteSpace(customerId))
-        {
-            throw new StripeBillingException(
-                "The billing provider did not create a customer profile.");
-        }
-
-        return customerId;
+            "USD");
     }
 
     private async Task<string?> FindCustomerIdAsync(
@@ -880,6 +1108,16 @@ public sealed class StripeBillingService(
         string? email,
         CancellationToken cancellationToken)
     {
+        var attempt = await new StripeCheckoutAttemptStore(dbContext, timeProvider).ReadAsync(userId, cancellationToken);
+        if (attempt is not null)
+        {
+            var live = RequireProviderMode();
+            if (attempt.LiveMode != live)
+                throw new StripeBillingException("FullWorth could not verify the billing environment.");
+            await VerifyExactCustomerAsync(attempt.CustomerId, userId, live, cancellationToken);
+            return attempt.CustomerId;
+        }
+
         var query = Uri.EscapeDataString(
             $"metadata['{UserMetadataKey}']:'{userId:D}'");
 
@@ -1289,6 +1527,10 @@ public sealed class StripeBillingService(
         };
     }
 
+    private static bool HasNonNullProperty(JsonElement element, string propertyName) =>
+        element.TryGetProperty(propertyName, out var property) &&
+        property.ValueKind != JsonValueKind.Null;
+
     private static long? GetInt64(JsonElement element, string propertyName) =>
         element.TryGetProperty(propertyName, out var property) &&
         property.ValueKind == JsonValueKind.Number &&
@@ -1327,6 +1569,16 @@ public sealed record StripeSubscriptionState(
     public bool IsPaymentPending { get; init; }
 
     public bool PreservePaidThrough => IsPastDue || IsPaymentPending;
+
+    // Only terminal statuses permit another checkout. Do not conflate
+    // eligibility to initiate a new subscription with paid access.
+    public bool BlocksNewCheckout =>
+        IsFullWorthPlan &&
+        !string.Equals(Status, "canceled", StringComparison.OrdinalIgnoreCase) &&
+        !string.Equals(Status, "incomplete_expired", StringComparison.OrdinalIgnoreCase);
+
+    public bool NeedsBillingAttention(DateTimeOffset nowUtc) =>
+        BlocksNewCheckout && !IsEntitled(nowUtc);
 
     public bool IsEntitled(DateTimeOffset nowUtc) =>
         IsFullWorthPlan && !IsPaymentPending &&

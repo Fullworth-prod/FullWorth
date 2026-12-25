@@ -2,12 +2,12 @@
 
 Status: proposed, default-off future acquisition capability; 2026-10-24 UTC.
 
-Owner-selected intended pricing is USD 7.99/month and USD 59.99/year, subject to live currency/Price verification and existing launch gates. A 20% rate, first-12-month service window, 30-day referral window, 30-day minimum hold, monthly payout review and USD 25 threshold are **proposed pilot defaults**, not an executed agreement or authorization to move money.
+The October 2026 creator-pilot planning basis was USD 7.99/month and USD 59.99/year. The December 20 owner-selected FullWorth launch offer supersedes those planning prices (USD 9.99/month and USD 99.99/year; see [revenue readiness](REVENUE_READINESS.md)). Creator terms and all financial examples below remain historical proposals requiring independent review at the new prices; no creator payout or live billing is authorized. A 20% rate, first-12-month service window, 30-day referral window, 30-day minimum hold, monthly payout review and USD 25 threshold are **proposed pilot defaults**, not an executed agreement or authorization to move money.
 
 
 ## Economics and boundaries
 
-At the proposed 20% rate, an eligible USD 7.99 monthly collection yields USD 1.60 commission and USD 6.39 retained before processor, refund and service costs. An eligible USD 59.99 annual collection yields USD 12.00 commission and USD 47.99 retained before those costs. The annual offer is USD 35.89 (about 37.43%) below twelve monthly payments. Twelve separately rounded monthly commissions total USD 19.20.
+At the historical planning prices and proposed 20% rate, an eligible USD 7.99 monthly collection yields USD 1.60 commission and USD 6.39 retained before processor, refund and service costs. An eligible USD 59.99 annual collection yields USD 12.00 commission and USD 47.99 retained before those costs. That earlier annual offer was USD 35.89 (about 37.43%) below twelve monthly payments. Twelve separately rounded monthly commissions total USD 19.20.
 
 Actual processor/provider/support costs must be measured before setting an allowable CAC or scaling. Treat unknown costs as unknown. Keep cash, annual service-period revenue, variable contribution, acquisition expense and fixed overhead distinct. Annual cash is not immediate profit; reserve future service/refund costs and unpaid commissions. Contribution after acquisition subtracts commissions once. CAC reporting must not cause the same cost to be subtracted twice. No profitability, conversion or retention forecast is supported by this arithmetic.
 

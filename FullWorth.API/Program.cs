@@ -432,6 +432,10 @@ builder.Services.AddScoped<
     AccountSubscriptionDeletionGateway>();
 
 builder.Services.AddScoped<
+    IAccountBillingDeletionSafetyGateway,
+    AccountStripeBillingDeletionGateway>();
+
+builder.Services.AddScoped<
     AdminUserManagementService>();
 
 builder.Services.AddScoped<

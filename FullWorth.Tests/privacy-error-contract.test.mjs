@@ -15,6 +15,8 @@ const unknown = "FullWorth could not confirm this privacy request.";
 const expired = "FullWorth session expired.";
 const rate = "Too many attempts. Please wait before trying again.";
 const receipts = [
+    [409, "FullWorth cannot safely delete this account while billing is unresolved. Resolve billing first. Your FullWorth account was not deleted.", "Billing must be resolved before account deletion."],
+    [503, "FullWorth could not verify billing safety. Your FullWorth account was not deleted. Try again or contact support.", "Billing safety could not be verified; account was not deleted."],
     [409, "FullWorth staff accounts cannot be self-deleted while privileged roles are assigned. Remove the staff roles through the authorized admin workflow first.", "Staff accounts cannot be self-deleted."],
     [503, "FullWorth could not safely finish deleting your account because a bank connection could not be revoked. Your FullWorth account was not deleted. Try again shortly.", "A bank connection could not be revoked."],
     [500, "FullWorth could not securely prepare stored statement files for deletion. Your FullWorth account was not deleted. Try again.", "Stored statement preparation failed; account was not deleted."]

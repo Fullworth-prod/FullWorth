@@ -140,6 +140,13 @@ public sealed class StripeCheckoutCohortTests
     [InlineData(true, "past_due")]
     [InlineData(false, "active")]
     [InlineData(true, "active")]
+    [InlineData(false, "incomplete")]
+    [InlineData(true, "incomplete")]
+    [InlineData(false, "unpaid")]
+    [InlineData(true, "unpaid")]
+    [InlineData(false, "paused")]
+    [InlineData(true, "paused")]
+    [InlineData(true, "trialing")]
     public async Task UnsettledSubscriberCanRecoverBillingWithoutStartingAnotherCheckout(
         bool canStartCheckout, string providerStatus)
     {
@@ -281,7 +288,10 @@ public sealed class StripeCheckoutCohortTests
             return;
         }
 
+        Assert.StartsWith("fullworth-checkout-v2-", stripe.CheckoutIdempotencyKey);
         var form = Uri.UnescapeDataString(stripe.CheckoutForm!);
+        Assert.Contains("metadata[fullworth_checkout_attempt_id]", form);
+        Assert.Contains("expires_at=", form);
         Assert.Contains($"line_items[0][price]=price_billwatch_{interval}_test", form);
         if (eligibleDays == 7)
         {
@@ -289,7 +299,7 @@ public sealed class StripeCheckoutCohortTests
             Assert.Contains("payment_method_collection=always", form);
             Assert.Contains("payment_method_configuration=pmc_trialtest", form);
             Assert.Contains("subscription_data[trial_settings][end_behavior][missing_payment_method]=cancel", form);
-            Assert.Equal($"fullworth-trial-checkout-v1-{stripe.UserId:D}", stripe.CheckoutIdempotencyKey);
+            Assert.StartsWith("fullworth-checkout-v2-", stripe.CheckoutIdempotencyKey);
         }
         else
         {
@@ -328,7 +338,7 @@ public sealed class StripeCheckoutCohortTests
         {
             Requests++;
             var path = request.RequestUri!.AbsolutePath;
-            if (path == "/v1/checkout/sessions")
+            if (path == "/v1/checkout/sessions" && request.Method == HttpMethod.Post)
             {
                 CheckoutRequests++;
                 CheckoutForm = await request.Content!.ReadAsStringAsync(cancellationToken);
@@ -338,18 +348,24 @@ public sealed class StripeCheckoutCohortTests
 
             object payload = path switch
             {
-                "/v1/prices/price_billwatch_monthly_test" => Price("monthly", "month", 799),
-                "/v1/prices/price_billwatch_yearly_test" => Price("yearly", "year", 5999),
+                "/v1/prices/price_billwatch_monthly_test" => Price("monthly", "month", 999),
+                "/v1/prices/price_billwatch_yearly_test" => Price("yearly", "year", 9999),
                 "/v1/customers/search" => new
                 {
-                    data = new[] { new { id = "cus_test", metadata = new { billwatch_user_id = UserId } } }
+                    @object = "search_result", has_more = false,
+                    data = new[] { StripeCheckoutFixturePayload.Customer("cus_test", UserId) }
                 },
+                "/v1/customers" => StripeCheckoutFixturePayload.EmptyList(),
+                "/v1/customers/cus_test" => StripeCheckoutFixturePayload.Customer("cus_test", UserId),
                 "/v1/subscriptions" when SubscriptionStatus is { } status => new
                 {
+                    has_more = false,
                     data = new[]
                     {
                         new
                         {
+                            id = "sub_test",
+                            customer = "cus_test",
                             status,
                             latest_invoice = new { status = InvoiceStatus },
                             current_period_end = DateTimeOffset.UtcNow.AddDays(29).ToUnixTimeSeconds(),
@@ -357,7 +373,7 @@ public sealed class StripeCheckoutCohortTests
                         }
                     }
                 },
-                "/v1/subscriptions" => new { data = Array.Empty<object>() },
+                "/v1/subscriptions" => new { data = Array.Empty<object>(), has_more = false },
                 "/v1/payment_method_configurations/pmc_trialtest" => new
                 {
                     id = TrialConfigurationState == "wrong_id" ? "pmc_other" : "pmc_trialtest",
@@ -366,7 +382,8 @@ public sealed class StripeCheckoutCohortTests
                     card = new { available = true, display_preference = new { value = TrialConfigurationState == "card_off" ? "off" : "on" } },
                     us_bank_account = new { available = true, display_preference = new { value = TrialConfigurationState == "bank_enabled" ? "on" : "off" } }
                 },
-                "/v1/checkout/sessions" => new { url = "https://checkout.stripe.com/c/pay/test" },
+                "/v1/checkout/sessions" when request.Method == HttpMethod.Get => StripeCheckoutFixturePayload.EmptyList(),
+                "/v1/checkout/sessions" => StripeCheckoutFixturePayload.Open(CheckoutForm!, "https://checkout.stripe.com/c/pay/test"),
                 "/v1/billing_portal/sessions" => new { url = "https://billing.stripe.com/p/session/test" },
                 _ => throw new InvalidOperationException($"Unexpected Stripe request for {path}")
             };
@@ -393,7 +410,9 @@ public sealed class StripeCheckoutCohortTests
             active = true,
             unit_amount = amount,
             currency = "usd",
-            recurring = new { interval, interval_count = 1 }
+            type = "recurring",
+            billing_scheme = "per_unit",
+            recurring = new { interval, interval_count = 1, usage_type = "licensed" }
         };
     }
 }

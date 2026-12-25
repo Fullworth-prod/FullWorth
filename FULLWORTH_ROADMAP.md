@@ -1,10 +1,10 @@
-## Verified production release — December 18, 2026
+## Current release and paid pilot status
 
-`master` is the release branch at candidate `ff6965640567dd5442e31c9ee74c89931e6ca50f`.
+`master` is the release branch at candidate `91f2cd0d86b2e60c770953a4cfbb83a400313899`.
 
 Currently verified live production release: `ff6965640567dd5442e31c9ee74c89931e6ca50f`.
 
-The paid pilot still requires Stripe approval and verification of live checkout, signed notifications, and cancellation. [Guarded production deployment](https://github.com/Fullworth-prod/FullWorth/actions/runs/50398944664) and [authenticated API and web smoke test](https://github.com/Fullworth-prod/FullWorth/actions/runs/50399463784).
+The paid pilot still requires customer support and tax setup, a guarded deployment of the candidate, and verification of live checkout, signed notifications, and cancellation. [Current release and sandbox evidence](https://github.com/Fullworth-prod/FullWorth/pull/1110).
 
 ---
 
@@ -850,7 +850,7 @@ The following queue takes precedence over speculative expansion. IDs are durable
 | MV-02 / P0 | Same-release trust acceptance — engineering + operator; qualified reviewer for legal | Exact candidate and evidence bundle; #291, #669, #251, #258, applicable #293 | Remaining recovery/security gates plus controlled two-user, provider, statement, deletion, alert-receipt, and relevant installed-device proof; qualified Terms/Privacy/license review. Preserve the approved solo-maintainer governance policy. |
 | MV-03 / P1 | Problem and first-value validation — founder + consented reviewers | Interview consent; secure handling before documents | Initial target: 20 opt-in problem interviews and 10 consented known-truth bill comparisons, with recruitment/exclusions, error cases, and disagreements recorded privately. Seek at least 5 recent matching problems and 3 concrete pilot commitments as directional signals; revise the offer if absent. |
 | MV-04 / P1 | Actual cost and supplier lifecycle — founder + engineering | Authorized contracts/invoices and provider lifecycle review | Reconcile costs for paid, trial, dormant and errored connections; test disconnect separately from archive/delete. Record payment, infrastructure, usage and support costs. Actual costs replace scenario assumptions; no free connected tier or lifetime commitment is approved by this roadmap. |
-| MV-05 / P1 | Controlled paid pilot — founder + engineering | MV-01/02/03/04 and REVENUE_READINESS.md gates | Initial aim: 5–10 independent paying pilot customers, not staff/test/free accounts; complete signed-webhook/entitlement/cancellation/refund/failure proof, clear offer/support, reviewed terms and controlled cohort rollout. The intended USD 7.99/month and USD 59.99/year prices remain unverified live offers; no billing enablement is implied. |
+| MV-05 / P1 | Controlled paid pilot — founder + engineering | MV-01/02/03/04 and REVENUE_READINESS.md gates | Initial aim: 5–10 independent paying pilot customers, not staff/test/free accounts; complete signed-webhook/entitlement/cancellation/refund/failure proof, clear offer/support, reviewed terms and controlled cohort rollout. The owner-selected launch prices of USD 9.99/month and USD 99.99/year remain unverified live offers; no billing enablement is implied. |
 | MV-06 / P1 | Repeat value and retained contribution — founder + engineering | Mature MV-05 cohorts and authoritative payments/costs | Observe second monthly payment opportunities, 30/60/90-day contribution as cohorts mature, reasons for loss, quiet-month usefulness, and support burden. Include pre-renewal cancellations in the denominator; annual activity is not annual renewal. |
 | MV-07 / P2 | One repeatable acquisition channel — founder | Reliable first value, positive measured contribution, acceptable retention/support, approved cash budget | Test a bounded opt-in community/content/educator channel; measure qualified activation, independent paid conversion, retained contribution and fully loaded acquisition cost. No scraping, mass DMs, paid-positive reviews or spending authorization implied. |
 
@@ -864,7 +864,7 @@ A payment-amount change is not necessarily a rate increase. A one-time credit is
 
 ### Intended pricing and unresolved cost evidence
 
-Owner-selected intended offer, updated 2026-10-24: **USD 7.99/month or USD 59.99/year**. This supersedes the earlier USD 5.99/7.99 monthly and USD 59/79 annual experiments as the current planning price; it does not prove configured live Stripe Prices, production availability or authorization to charge. Validate billing currency, exact Price IDs, interval and displayed totals before activation. Disclose actual renewal, refund and trial terms. A trial must allow the promised job to occur; 14 days remains an unvalidated hypothesis. The annual offer is USD 35.89 (approximately 37.43%) below twelve monthly payments; upfront cash is not immediate profit.
+Owner-selected intended launch offer, updated 2026-12-20: **USD 9.99/month or USD 99.99/year**, with a seven-day card-required free trial for eligible new accounts. This supersedes the earlier 2026-10-24 offer and prior price/trial experiments. The exact sandbox prices were verified; this does not prove configured live Stripe Prices, production availability or authorization to charge. Validate billing currency, exact Price IDs, interval and displayed totals before activation. Disclose actual renewal, refund and trial terms, verify reminder/cancellation delivery, and preserve all launch gates. The annual offer is USD 19.89 (approximately 16.59%) below twelve monthly payments before applicable tax; upfront cash is not immediate profit.
 
 [Plaid billing documentation](https://plaid.com/docs/account/billing/) describes subscriptions that can remain billable for errored or unused Items; [Item removal](https://plaid.com/docs/api/items/) has a separate lifecycle. Hiding a connection is not cost/access termination. Verify the actual contract and products.
 
@@ -913,7 +913,7 @@ Owner request, 2026-10-24: plan creator codes/links, attributed subscription col
 
 Proposed pilot: 20% of eligible collected subscription consideration after discounts, excluding tax/refunded/lost-dispute amounts; eligible service only within the first 12 calendar months, USD-only initial scope, 30-day referral window, minimum 30-day hold and USD 25 payout threshold. These are recommendations pending accepted terms. One annual service year may qualify; a late monthly-to-annual switch must prorate to the original earning-window end. No lifetime commission or automatic customer discount is included.
 
-At the proposed rate, the monthly payment leaves USD 6.39 and the annual payment USD 47.99 before processor, refund and service costs. Record actual costs before interpreting those as margin or profit. Codes measure attribution; they do not establish incremental acquisition causally or recover every cross-device visit. CR work must not displace financial truth, #934, #291/#669 or other unresolved release-safety gates.
+At the prior October planning prices, the proposed rate would leave USD 6.39 monthly and USD 47.99 annually before processor, refund and service costs. These historical examples are not current launch economics; revalidate creator terms and payout examples separately before activation. Record actual costs before interpreting those as margin or profit. Codes measure attribution; they do not establish incremental acquisition causally or recover every cross-device visit. CR work must not displace financial truth, #934, #291/#669 or other unresolved release-safety gates.
 
 ### Scope held back until evidence supports it
 

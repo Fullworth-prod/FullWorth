@@ -10,7 +10,7 @@ FullWorth has a hosted Stripe Checkout and Customer Portal integration for month
 
 ## 2. Configure the commercial offer
 
-- Owner-selected intended pricing (2026-10-24): USD 7.99/month or USD 59.99/year. Verify the actual billing currency, live/test environment, Product/Price IDs, interval and customer-facing amount before activation; this planning choice is not proof of live Stripe configuration. Confirm renewal, refund and support terms. Annual pricing is USD 35.89 below twelve monthly payments; do not infer savings from billing interval alone.
+- Owner-selected launch pricing (2026-12-20, superseding the October planning prices): USD 9.99/month or USD 99.99/year, with a seven-day card-required free trial for eligible new accounts. The sandbox catalog was checked at those exact amounts; this is not proof of live Stripe configuration or real renewal. Verify the actual billing currency, environment, Product/Price IDs, interval and customer-facing amount before activation. Annual pricing is USD 19.89 below twelve monthly payments before any applicable tax. Confirm the renewal, refund and support terms, trial reminder delivery, and cancellation before live billing.
 - Complete the applicable tax registration and Stripe Tax setup before collecting tax. Merely enabling automatic tax without a registration does not establish tax collection.
 - Set up Stripe Customer Portal cancellation and payment-method management. Use a least-privilege restricted API key where its permissions cover this integration, and protect that key and the webhook signing secret outside source control.
 - Configure a signed Stripe webhook for `POST /api/subscription/webhooks/stripe` and verify delivery for checkout, subscription update, cancellation, and payment-state changes.

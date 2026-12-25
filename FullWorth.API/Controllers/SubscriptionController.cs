@@ -81,12 +81,12 @@ public sealed class SubscriptionController(
                 effective?.StartsAtUtc,
                 effective?.EndsAtUtc,
                 effective?.Source.ToString(),
-                billingAvailable || providerState?.PreservePaidThrough == true,
+                billingAvailable || providerState?.NeedsBillingAttention(now) == true,
                 isPaid,
                 providerState?.BillingInterval,
                 providerState?.CancelAtPeriodEnd ?? false,
                 providerState?.Status,
-                providerState?.PreservePaidThrough == true));
+                providerState?.NeedsBillingAttention(now) == true));
     }
 
     [HttpGet("plans")]

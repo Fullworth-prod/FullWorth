@@ -1209,6 +1209,33 @@ namespace FullWorth.API.Data.Migrations
                     b.ToTable("SubscriptionAccessKeyRedemptions", (string)null);
                 });
 
+            modelBuilder.Entity("FullWorth.API.Data.Entities.StripeCheckoutAttemptEntity", b =>
+                {
+                    b.Property<Guid>("UserId").HasColumnType("uuid");
+                    b.Property<Guid>("AttemptId").IsConcurrencyToken().HasColumnType("uuid");
+                    b.Property<Guid>("Revision").IsConcurrencyToken().HasColumnType("uuid");
+                    b.Property<string>("CustomerId").IsRequired().HasMaxLength(255).HasColumnType("character varying(255)");
+                    b.Property<bool>("LiveMode").HasColumnType("boolean");
+                    b.Property<string>("PriceId").IsRequired().HasMaxLength(255).HasColumnType("character varying(255)");
+                    b.Property<string>("BillingInterval").IsRequired().HasMaxLength(7).HasColumnType("character varying(7)");
+                    b.Property<int>("TrialDays").HasColumnType("integer");
+                    b.Property<string>("TermsFingerprint").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<DateTimeOffset>("CreatedAtUtc").HasColumnType("timestamp with time zone");
+                    b.Property<DateTimeOffset>("ExpiresAtUtc").HasColumnType("timestamp with time zone");
+                    b.Property<DateTimeOffset>("UpdatedAtUtc").HasColumnType("timestamp with time zone");
+                    b.Property<string>("SessionId").HasMaxLength(255).HasColumnType("character varying(255)");
+                    b.HasKey("UserId");
+                    b.HasIndex("AttemptId").IsUnique();
+                    b.HasIndex("LiveMode", "CustomerId").IsUnique();
+                    b.HasIndex("LiveMode", "SessionId").IsUnique();
+                    b.ToTable("StripeCheckoutAttempts", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_StripeCheckoutAttempts_TrialDays", "\"TrialDays\" IN (0, 7)");
+                            t.HasCheckConstraint("CK_StripeCheckoutAttempts_Interval", "\"BillingInterval\" IN ('monthly', 'yearly')");
+                            t.HasCheckConstraint("CK_StripeCheckoutAttempts_Expiry", "\"ExpiresAtUtc\" > \"CreatedAtUtc\" AND \"UpdatedAtUtc\" >= \"CreatedAtUtc\"");
+                        });
+                });
+
             modelBuilder.Entity("FullWorth.API.Data.Entities.StripeWebhookEventEntity", b =>
                 {
                     b.Property<string>("EventId")
@@ -1811,6 +1838,15 @@ namespace FullWorth.API.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("CreatedByUser");
+                });
+
+            modelBuilder.Entity("FullWorth.API.Data.Entities.StripeCheckoutAttemptEntity", b =>
+                {
+                    b.HasOne("FullWorth.API.Data.Entities.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("FullWorth.API.Data.Entities.SubscriptionAccessKeyRedemptionEntity", b =>

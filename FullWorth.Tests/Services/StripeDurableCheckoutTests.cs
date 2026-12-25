@@ -74,10 +74,70 @@ public sealed class StripeDurableCheckoutTests
         Assert.Empty(await db.StripeCheckoutAttempts.ToListAsync());
     }
 
-    private static StripeBillingService Billing(FullWorthDbContext db, HttpClient client, TimeProvider clock) =>
+    [Theory]
+    [InlineData(false, "monthly")]
+    [InlineData(false, "yearly")]
+    [InlineData(true, "monthly")]
+    [InlineData(true, "yearly")]
+    public async Task ConcurrentCheckout_OnlyOneProviderSessionWhileFirstPostIsPending(bool trial, string competingPlan)
+    {
+        var owner = Guid.NewGuid();
+        var options = new DbContextOptionsBuilder<FullWorthDbContext>()
+            .UseInMemoryDatabase($"checkout-race-{Guid.NewGuid():N}").Options;
+        await using var first = new FullWorthDbContext(options);
+        await using var second = new FullWorthDbContext(options);
+        first.Users.Add(new ApplicationUser { Id = owner, UserName = owner.ToString("D") });
+        await first.SaveChangesAsync();
+
+        using var provider = new Provider(owner, true) { PauseFirstPost = true };
+        using var client = new HttpClient(provider, disposeHandler: false);
+        var clock = new FixedClock();
+        var days = trial ? 7 : 0;
+        var winner = Billing(first, client, clock, trial)
+            .CreateCheckoutUrlAsync(owner, "fixture@example.invalid", "monthly", CancellationToken.None, days);
+        try
+        {
+            await provider.PostStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var pending = Assert.Single(await second.StripeCheckoutAttempts.AsNoTracking().ToListAsync());
+            Assert.Null(pending.SessionId);
+            Assert.Equal(days, pending.TrialDays);
+            await Assert.ThrowsAsync<StripeBillingException>(() =>
+                Billing(second, client, clock, trial).CreateCheckoutUrlAsync(
+                    owner, "fixture@example.invalid", competingPlan, CancellationToken.None, days));
+            Assert.Single(provider.Keys);
+        }
+        finally
+        {
+            provider.ReleasePost.TrySetResult();
+        }
+
+        var url = await winner;
+        var retry = Billing(second, client, clock, trial);
+        Assert.Equal(url, await retry.CreateCheckoutUrlAsync(
+            owner, "fixture@example.invalid", "monthly", CancellationToken.None, days));
+        await Assert.ThrowsAsync<StripeBillingException>(() =>
+            retry.CreateCheckoutUrlAsync(owner, "fixture@example.invalid", "yearly", CancellationToken.None, days));
+        Assert.Single(provider.Keys);
+        var form = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(Assert.Single(provider.Forms));
+        Assert.Equal("price_monthly", form["line_items[0][price]"].ToString());
+        if (trial)
+        {
+            Assert.Equal("7", form["subscription_data[trial_period_days]"].ToString());
+            Assert.Equal("always", form["payment_method_collection"].ToString());
+            Assert.Equal("pmc_trialtest", form["payment_method_configuration"].ToString());
+        }
+        else
+        {
+            Assert.False(form.ContainsKey("subscription_data[trial_period_days]"));
+        }
+    }
+
+
+    private static StripeBillingService Billing(FullWorthDbContext db, HttpClient client, TimeProvider clock, bool trial = false) =>
         new(client, new StripeBillingOptions
         {
             Enabled = true, SecretKey = "sk_test_fixture", WebhookSecret = "whsec_fixture",
+            FreeTrialEnabled = trial, FreeTrialPaymentMethodConfigurationId = "pmc_trialtest",
             MonthlyPriceId = "price_monthly", YearlyPriceId = "price_yearly", PublicWebBaseUrl = "https://fullworth.org"
         }, db, new IdentityUserExistenceGateway(db), clock);
 
@@ -88,6 +148,9 @@ public sealed class StripeDurableCheckoutTests
 
     private sealed class Provider(Guid owner, bool createBeforeLoss) : HttpMessageHandler
     {
+        public bool PauseFirstPost { get; init; }
+        public TaskCompletionSource PostStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleasePost { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private object? session;
         public List<string> Keys { get; } = [];
         public List<string> Forms { get; } = [];
@@ -118,8 +181,19 @@ public sealed class StripeDurableCheckoutTests
                 case "/v1/customers/cus_fixture":
                     payload = StripeCheckoutFixturePayload.Customer("cus_fixture", owner);
                     break;
+                case "/v1/payment_method_configurations/pmc_trialtest":
+                    payload = new
+                    {
+                        id = "pmc_trialtest", @object = "payment_method_configuration", active = true,
+                        card = new { available = true, display_preference = new { value = "on" } }
+                    };
+                    break;
                 case "/v1/subscriptions":
                     payload = StripeCheckoutFixturePayload.EmptyList();
+                    break;
+                case "/v1/checkout/sessions/cs_test_fixture":
+                    Assert.Equal(HttpMethod.Get, request.Method);
+                    payload = session ?? throw new InvalidOperationException("No synthetic session was created.");
                     break;
                 case "/v1/checkout/sessions" when request.Method == HttpMethod.Get:
                     payload = new
@@ -135,7 +209,12 @@ public sealed class StripeDurableCheckoutTests
                     Keys.Add(request.Headers.GetValues("Idempotency-Key").Single());
                     if (createBeforeLoss || Keys.Count > 1)
                         session ??= StripeCheckoutFixturePayload.Open(form, "https://checkout.stripe.com/synthetic");
-                    if (Keys.Count == 1)
+                    if (PauseFirstPost && Keys.Count == 1)
+                    {
+                        PostStarted.SetResult();
+                        await ReleasePost.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
+                    }
+                    else if (Keys.Count == 1)
                         throw new HttpRequestException("Synthetic lost checkout response.");
                     payload = session!;
                     break;
